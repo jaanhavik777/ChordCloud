@@ -1,1 +1,12 @@
 .env
+.venv/
+.local-deps/
+__pycache__/
+.pytest_cache/
+.ipynb_checkpoints/
+.streamlit/secrets.toml
+data/lastfm-matrix-germany.csv
+data/spotify-genre-tracks.csv
+data/spotify-million.zip
+data/spotify-expanded.parquet
+data/*.part

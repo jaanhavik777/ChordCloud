@@ -13,9 +13,9 @@ missing from the original Streamlit app:
   leave-one-out cross-validation) so recommendation quality claims are
   backed by a real, reproducible number instead of an invented stat.
 
-This module is intentionally decoupled from the Streamlit app (app.py),
-which uses a separate LlamaIndex + Spotify-search pipeline. It's meant to
-be run and evaluated on its own, e.g. from the accompanying notebook.
+The notebook uses these research implementations. The Streamlit app uses
+the precomputed artist affinities in artist_model and the track ranker
+in playlist, with Spotify authorization and saving in spotify.
 """
 
 from typing import Dict, List, Optional

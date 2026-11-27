@@ -1,94 +1,144 @@
-# ChordCloud — AI-Powered Music Recommendation System
+# ChordCloud
 
-Two related but independent pieces:
+ChordCloud builds Spotify playlists from natural-language requests and optional
+controls. Try `15 upbeat electronic tracks like "Daft Punk", no vocals` or
+`10 jazz tracks for studying, no pop`. Connect Spotify to save a private
+playlist, open individual tracks, or download the mix as a CSV.
+Use **Quick picks** to browse styles such as Global & Regional, Electronic &
+Dance, or Lo-fi & Chill Beats. A genre in your prompt or the genre filter takes
+precedence over the quick pick.
 
-1. **`app.py`** — a Streamlit app that uses a LlamaIndex RAG agent (Groq LLM +
-   local embeddings) to interpret natural-language playlist requests, search
-   a document corpus for relevant themes, and generate a matching Spotify
-   playlist via the Spotify Web API.
-2. **`music_recommender.py`** — a standalone recommendation engine
-   demonstrating collaborative filtering, content-based filtering, and a
-   hybrid approach, with real offline evaluation. Decoupled from the app so
-   it can be run, tested, and cited on its own. See
-   `music_recommendation_analysis.ipynb` for a runnable walkthrough.
+## Run locally
 
-## Setup
+Use Python 3.12 from the repository root.
 
 ```bash
-# For the Streamlit app
-pip install -r requirements.txt
-
-# For the recommender module / notebook
-pip install -r requirements-recommender.txt
+python -m pip install -r requirements.txt
+python -m streamlit run app.py
 ```
 
-Create a `.env` file (for `app.py`) with:
-```
-SPOTIPY_CLIENT_ID=...
-SPOTIPY_CLIENT_SECRET=...
-SPOTIPY_REDIRECT_URI=...
-GROQ_API_KEY=...
+## Configure Spotify
+
+Create a Web API app in the [Spotify Developer Dashboard](https://developer.spotify.com/dashboard).
+Register an exact redirect URI for each environment. Use
+`http://127.0.0.1:8501/` locally and the app’s HTTPS URL in production, with the
+same trailing slash in both Spotify and ChordCloud.
+
+Set the following as environment variables, place them in the ignored project
+`.env` or `.streamlit/secrets.toml` file, or enter them in the Community Cloud
+Secrets panel.
+
+```toml
+SPOTIPY_CLIENT_ID = "your-client-id"
+SPOTIPY_CLIENT_SECRET = "your-client-secret"
+SPOTIPY_REDIRECT_URI = "http://127.0.0.1:8501/"
 ```
 
-## Running the app
+Open the builder, create a mix, select **Connect Spotify**, and open the
+authorization tab. After approving, return to the original tab and select
+**Finish connecting**, then **Save playlist to Spotify**. Disconnecting clears the
+connection from the current ChordCloud session. The callback and builder use the
+same app process, so deploy as one replica for this in-memory flow.
+
+Spotify Development Mode requires a Premium app owner and limits access to
+allowlisted accounts. New apps can allowlist up to five users. To enable
+arbitrary visitors to connect, deploy with a Spotify app that already has
+Extended Quota Mode. Spotify’s current partner application criteria apply to
+new requests for that access. [Spotify quota modes](https://developer.spotify.com/documentation/web-api/concepts/quota-modes)
+
+## Publish on Streamlit Community Cloud
+
+1. Push the project to a GitHub repository your Streamlit account can access.
+   Include the app code, `SpotifyFeatures.csv`, `data/artist_affinity.npz`,
+   `masthead.html`, `requirements.txt`, and `.streamlit/config.toml`.
+2. In Community Cloud, create an app with that repository, its branch, and
+   `app.py` as the entry point. Select Python 3.12 in Advanced settings.
+3. Add the production redirect URL in Spotify and configure the production secrets.
+   Check the builder in a signed-out browser, then connect an eligible Spotify
+   account and save a private playlist.
+
+[Streamlit Community Cloud deployment guide](https://docs.streamlit.io/deploy/streamlit-community-cloud/deploy-your-app/deploy)
+
+## How recommendations work
+
+The local prompt interpreter extracts supported moods, genres, genre exclusions,
+artist references, track counts, and discovery preferences. Use `like "artist"`
+for similar artists and `by "artist"` for tracks by that artist. Audio preferences
+such as “no vocals” influence ranking based on audio features.
+
+The ranker scores catalog tracks against targets for energy, valence,
+danceability, acousticness, and instrumentalness. Artist-inspired requests also
+use the seed artists’ audio profiles and, when available, co-listening affinity
+from a collaborative model fitted on 1,257 Last.fm listener profiles. ChordCloud
+uses the content score when it has no collaborative signal for the seed. It
+also adjusts for discovery, removes duplicates, and diversifies artists.
+
+The base catalog is a historical audio-feature snapshot matching the
+[Ultimate Spotify Tracks DB](https://www.kaggle.com/datasets/zaheenhamidani/ultimate-spotify-tracks-db).
+The app uses Spotify track IDs for links and saving. Track availability varies
+by region.
+
+### Expanded catalog
+
+Place these optional sources in `data/` to enable them. Keep the ZIP as-is.
+The base catalog continues to work by itself.
+
+| Local filename | Dataset | Coverage |
+| --- | --- | --- |
+| `spotify-genre-tracks.csv` | [Maharshi Pandya, Spotify Tracks Dataset](https://huggingface.co/datasets/maharshipandya/spotify-tracks-dataset) | Genre tags, audio features, and popularity, including K-pop and Filmi |
+| `spotify-million.zip` | [Amitansh Joshi, Spotify 1 Million Tracks](https://www.kaggle.com/datasets/amitanshjoshi/spotify-1million-tracks) | Additional genre tags, audio features, and popularity |
+| `spotify-expanded.parquet` | [Arpan Paul, Acoustic Features From Spotify](https://huggingface.co/datasets/P-Arpan/Mood_Based_Music_Search) | Broad mood and artist retrieval with audio features. Genre and popularity are unavailable |
+
+```powershell
+curl.exe -fL "https://huggingface.co/datasets/maharshipandya/spotify-tracks-dataset/resolve/635b034/dataset.csv" -o data/spotify-genre-tracks.csv
+curl.exe -fL "https://www.kaggle.com/api/v1/datasets/download/amitanshjoshi/spotify-1million-tracks" -o data/spotify-million.zip
+curl.exe -fL "https://huggingface.co/datasets/P-Arpan/Mood_Based_Music_Search/resolve/67fc77d/Spotify_Audio_features.parquet" -o data/spotify-expanded.parquet
+```
+
+The loader preserves source genre memberships and deduplicates Spotify IDs in
+each mix. Genre-filtered requests use tagged tracks. K-pop and subgenres such as
+hyperpop, phonk, and Desi hip-hop also use curated artist credits as a proxy for
+track-level genre. Hindi Film includes a subset of Filmi tracks based on artist
+credits, a proxy for language.
+The optional downloads are ignored by Git. For hosting, provision the datasets
+alongside the app and review the source terms, particularly the Parquet dataset's
+ODbL and upstream licensing notes.
+
+## Train and evaluate
+
+The deployed app uses the bundled aggregate artist-affinity model. To reproduce
+the model and metrics, download the [Last.fm Germany matrix used by the tutorial](https://github.com/jeroenboeye/ml-tutorial/blob/master/source/1/data/lastfm-matrix-germany.csv)
+to `data/lastfm-matrix-germany.csv` and run `python -m artist_model`. Use
+`--evaluate-only` to run the benchmark without rebuilding the model.
+
+The benchmark hid one artist per eligible listener before fitting collaborative
+scores, then recovered those artists from the remaining listening profiles.
+It evaluated 1,181 listeners, with audio-feature coverage for 236 artists.
+
+| Method | Hit Rate@10 | Precision@10 | Recall@10 |
+| --- | ---: | ---: | ---: |
+| Popularity | 11.26% | 1.13% | 11.26% |
+| Content | 7.37% | 0.74% | 7.37% |
+| Collaborative | 28.54% | 2.85% | 28.54% |
+| Hybrid | 28.11% | 2.81% | 28.11% |
+
+The benchmark measures artist recovery using aggregate audio profiles. Prompt
+constraints, track ranking, and playlist creation are exercised separately.
+
+## Research notebook
+
+`music_recommender.py` and `music_recommendation_analysis.ipynb` explore
+collaborative, content-based, and hybrid recommendation approaches separately
+from the public app.
 
 ```bash
-streamlit run app.py
-```
-
-Add documents describing your music corpus under `data/music_data/` first
-(the app raises a clear error if that folder is missing or empty).
-
-## Running the recommender notebook
-
-```bash
+python -m pip install -r requirements.txt -r requirements-recommender.txt pytest
+python -m pytest
 jupyter notebook music_recommendation_analysis.ipynb
 ```
 
-Uses the datasets in `data/`:
-- `lastfm-matrix-germany.csv` — public user-artist listening matrix (1,257
-  users × 285 artists), used for collaborative filtering.
-- `SpotifyFeatures.csv` — public precomputed Spotify audio-features dataset
-  (176,774 unique tracks, 27 genres), used for content-based filtering.
-
-## Running the tests
-
-```bash
-pytest test_music_recommender.py -v
-```
-
-## A note on the Spotify audio-features data source
-
-Spotify deprecated the live `audio_features` / `audio_analysis` Web API
-endpoints for new third-party apps on November 27, 2024 — new apps get a 403
-with no official replacement. Because of that, `ContentBasedRecommender`
-loads audio features from the public precomputed dataset above rather than
-calling the live endpoint. A `get_live_audio_features()` static method is
-still included for anyone whose app has grandfathered extended-mode access.
-
-## Real, reproducible numbers (not invented stats)
-
-Re-run `evaluate_leave_one_out()` in the notebook any time the model or
-dataset changes — as of this build, on a 300-user sample:
-
-```
-hit_rate@10:  0.254
-precision@10: 0.025
-recall@10:    0.254
-```
-
-## Project structure
-
-```
-.
-├── app.py                                # Streamlit playlist-generator app
-├── requirements.txt                      # deps for app.py
-├── music_recommender.py                  # CF / content-based / hybrid recommender + eval
-├── requirements-recommender.txt          # deps for music_recommender.py / notebook
-├── test_music_recommender.py             # pytest unit tests
-├── music_recommendation_analysis.ipynb   # runnable demo + evaluation
-├── data/
-│   ├── lastfm-matrix-germany.csv         # CF dataset
-│   └── SpotifyFeatures.csv               # content-based dataset
-└── README.md
-```
+The content-based section uses the bundled `SpotifyFeatures.csv`.
+To rerun the collaborative and hybrid sections, supply a Last.fm user–artist
+matrix with a `user` column at `data/lastfm-matrix-germany.csv`.
+The notebook's existing outputs are historical. Rerun the evaluation with the
+matrix to verify the reported metrics.

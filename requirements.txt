@@ -1,6 +1,6 @@
-streamlit
-spotipy
-python-dotenv
-llama-index-core
-llama-index-llms-groq
-llama-index-embeddings-huggingface
+streamlit>=1.49,<2
+pandas>=2.2,<4
+requests>=2.32,<3
+numpy>=1.26,<3
+python-dotenv>=1,<2
+pyarrow>=14,<27

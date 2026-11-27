@@ -1,0 +1,40 @@
+<style>
+.stMainBlockContainer { max-width: 72rem; }
+.chordcloud-masthead {
+  position: relative; isolation: isolate; overflow: hidden;
+  background: #3423a7; color: #fff1d6; border: 2px solid #20192d;
+  box-shadow: 6px 6px 0 #20192d; margin: 0 6px 1.5rem 0;
+  padding: clamp(1.4rem, 5vw, 4rem);
+}
+.chordcloud-masthead::after {
+  content: ""; position: absolute; z-index: -1; inset: 0;
+  background: radial-gradient(circle, #fff1d64d 1px, transparent 1.5px) 0 0 / 11px 11px;
+  mask-image: linear-gradient(100deg, transparent 48%, black);
+}
+.chordcloud-name {
+  display: block; color: #fbd766; font-weight: 850;
+  letter-spacing: .14em; text-transform: uppercase;
+}
+.chordcloud-masthead h1 {
+  color: inherit; padding: .35rem 0; margin: 0; font-size: clamp(2.5rem, 7vw, 5.4rem);
+  line-height: .92; font-weight: 950; letter-spacing: -.055em; text-transform: uppercase;
+}
+.chordcloud-masthead p { font-size: 1.03rem; margin: .9rem 0 0; max-width: 27em; }
+.chordcloud-record {
+  z-index: -1; position: absolute; right: 1%; top: 50%; width: min(34%, 23rem);
+  aspect-ratio: 1; border-radius: 50%; transform: translateY(-50%) rotate(-18deg);
+  background: radial-gradient(circle, #231832 0 2%, #ffe4b9 2.4% 4%, #ff9d50 4.3% 22%,
+              transparent 22.5%), repeating-radial-gradient(circle, #20192d 0 5px, #382a48 6px 7px);
+  box-shadow: 0 0 0 .24rem #ffecce, 1.25rem .55rem 0 #f583ad;
+}
+@media (max-width: 700px) {
+  .chordcloud-record { width: 8.5rem; right: -3rem; top: 20%; opacity: .43; }
+  .chordcloud-masthead p { max-width: 22em; }
+}
+</style>
+<header class="chordcloud-masthead">
+  <span class="chordcloud-name">ChordCloud</span>
+  <h1>Mix by<br>mood.</h1>
+  <p>Build a mix for how you feel and save it to your Spotify library.</p>
+  <div class="chordcloud-record" aria-hidden="true"></div>
+</header>
