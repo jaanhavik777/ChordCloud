@@ -53,6 +53,7 @@ def test_regional_prompts_use_only_matching_catalog_tracks():
         ("kpop", "K-Pop", "Focus"),
         ("k-pop", "K-Pop", "Focus"),
         ("hindi romantic", "Hindi Film", "Romantic"),
+        ("bollywood romantic", "Bollywood", "Romantic"),
     ):
         intent = parse_prompt(prompt, "Focus", [], 15, 50, genres, {})
         assert intent.recognized
@@ -100,3 +101,162 @@ def test_gen_z_prompt_prefers_specific_genre_over_parent_word():
     ):
         intent = parse_prompt(phrase, "Focus", [], 15, 50, available, {})
         assert intent.genres == (expected,)
+
+
+def test_include_artist_is_distinct_from_artist_filter():
+    from prompt import parse_prompt
+
+    intent = parse_prompt(
+        "cool indie, include tame impala", "Focus", [], 20, 50,
+        ["Indie", "Rock"], {"tameimpala": "Tame Impala"},
+    )
+    assert intent.genres == ("Indie",)
+    assert intent.include_artists == ("Tame Impala",)
+    assert not intent.only_artists and not intent.similar_artists
+
+
+def test_blank_prompt_and_no_genre_uses_tagged_catalog():
+    from prompt import parse_prompt
+
+    assert parse_prompt("   ", "Focus", [], 15, 50, ["Jazz"], {}).tagged_only
+    assert not parse_prompt("focus", "Focus", [], 15, 50, ["Jazz"], {}).tagged_only
+    assert not parse_prompt("", "Focus", ["Jazz"], 15, 50, ["Jazz"], {}).tagged_only
+
+
+def test_any_mood_infers_context_and_prefers_an_explicit_request():
+    from prompt import parse_prompt
+
+    def parse(text, mood="Any"):
+        return parse_prompt(text, mood, [], 15, 50, ["Indie"], {"daftpunk": "Daft Punk"})
+
+    exam = parse("how the world feels after your worst exam")
+    assert exam.recognized and exam.mood == "After dark"
+    assert exam.adjustments["valence"] < 0.3
+    assert parse("how the world feels after your worst exam, play something upbeat").mood == "Feel good"
+    assert parse("I feel happy, play something sad").mood == "After dark"
+    assert parse("I need to decompress after a long day").mood == "Slow down"
+    assert parse("indie").mood == "Any"
+    assert parse("after my worst exam", "Focus").mood == "Focus"
+
+    travel = parse("travel")
+    assert travel.recognized and travel.mood == "Feel good"
+    assert travel.adjustments == {"energy": 0.62, "valence": 0.72}
+    picked_travel = parse_prompt("travel", "Feel good", ["Pop"], 15, 50, ["Pop"], {})
+    assert picked_travel.recognized and picked_travel.mood == "Feel good"
+    assert picked_travel.genres == ("Pop",) and picked_travel.adjustments == travel.adjustments
+    assert parse("travel", "Focus").mood == "Focus"
+    assert parse("indie road trip").genres == ("Indie",)
+    assert parse("indie road trip").mood == "Feel good"
+    assert parse("night drive").mood == "After dark"
+    assert parse("long flight").mood == "Slow down"
+    assert parse("travel, play something mellow").mood == "Slow down"
+
+    for text, expected in (
+        ("morning coffee", "Slow down"),
+        ("something that feels like a slow Sunday morning", "Slow down"),
+        ("getting ready to go out", "Get moving"),
+        ("main character energy", "Get moving"),
+        ("walking home at night", "After dark"),
+        ("first date", "Romantic"),
+        ("locking in before a deadline", "Focus"),
+        ("the credits roll", "After dark"),
+        ("golden hour", "Feel good"),
+    ):
+        intent = parse(text)
+        assert intent.recognized and intent.mood == expected, text
+        assert intent.adjustments and not intent.unknown_artists, text
+
+    prompt = parse("10 indie songs for golden hour, like Daft Punk")
+    assert prompt.genres == ("Indie",) and prompt.length == 10
+    assert prompt.mood == "Feel good"
+    assert prompt.similar_artists == ("Daft Punk",)
+
+
+def test_regional_styles_require_opt_in_even_with_overlapping_pop_tags(tmp_path):
+    from playlist import FEATURES
+
+    path = tmp_path / "tracks.csv"
+    features = dict.fromkeys(FEATURES, 0.5)
+    pd.DataFrame([
+        dict(track_id=letter * 22, track_name=letter, artist_name=artist,
+             genre=genre, popularity=80, **features)
+        for letter, artist, genre in (
+            ("a", "BTS", "Pop"),
+            ("b", "Red Velvet", "Pop"),
+            ("c", "Feid", "Pop"),
+            ("d", "Daft Punk", "Pop"),
+        )
+    ]).to_csv(path, index=False)
+    catalog = load_catalog(path)
+
+    def mix(genres, **options):
+        return set(recommend(catalog, "Get moving", genres, 15, 0,
+                             separate_regional=True, **options)["artist_name"])
+
+    assert mix([]) == {"Daft Punk"}
+    assert mix(["Pop"]) == {"Daft Punk"}
+    assert mix(["K-Pop"]) == {"BTS", "Red Velvet"}
+    assert mix(["Pop", "K-Pop"]) == {"BTS", "Red Velvet", "Daft Punk"}
+    assert mix([], similar_artists=("BTS",)) == {"Red Velvet"}
+    assert mix([], only_artists=("Feid",)) == {"Feid"}
+
+
+def test_prompt_preserves_connected_genres_and_reports_conflicts():
+    from prompt import parse_prompt
+
+    genres = ["Pop", "Indie", "Jazz", "K-Pop", "Reggaeton", "Latin"]
+    def parse(text, selected=()):
+        return parse_prompt(text, "Any", list(selected), 15, 50, genres, {})
+
+    request = parse("party, no K‑pop or reggaeton")
+    assert request.mood == "Get moving" and not request.genres
+    assert request.excluded_genres == ("K-Pop", "Reggaeton")
+    assert parse("15 indie tracks without pop, Latin or reggaeton").excluded_genres == (
+        "Pop", "Latin", "Reggaeton",
+    )
+    request = parse("pop, no pop", ["Jazz"])
+    assert request.genres == request.excluded_genres == ("Pop",)
+    assert parse("no pop, plus jazz").genres == ("Jazz",)
+    assert parse("include jazz").genres == ("Jazz",)
+
+
+def test_prompt_keeps_artist_lists_and_the_rest_of_the_sentence():
+    from prompt import parse_prompt
+
+    names = {
+        "daftpunk": "Daft Punk", "justice": "Justice", "mgmt": "MGMT",
+        "tameimpala": "Tame Impala", "nodoubt": "No Doubt", "taylorswift": "Taylor Swift",
+        "train": "Train", "vocals": "Vocals", "jazz": "Jazz",
+    }
+    def parse(text):
+        return parse_prompt(text, "Any", [], 15, 50, ["Pop", "Indie", "Jazz"], names)
+
+    request = parse('like No Doubt and Justice, include "Tame Impala" and MGMT, no Taylor Swift')
+    assert request.similar_artists == ("No Doubt", "Justice")
+    assert request.include_artists == ("Tame Impala", "MGMT")
+    assert request.excluded_artists == ("Taylor Swift",)
+    assert parse("like Daft Punk and include Justice").include_artists == ("Justice",)
+    missing = parse("like Made Up Artist for a road trip")
+    assert missing.unknown_artists == ("Made Up Artist",)
+    assert missing.mood == "Feel good"
+    assert parse('only by "Made Up Artist"').missing_only_artists == ("Made Up Artist",)
+    assert parse('only by "Music for Cats"').missing_only_artists == ("Music for Cats",)
+    train_trip = parse("travel by train for morning coffee")
+    assert train_trip.mood == "Slow down" and not train_trip.only_artists
+    assert parse("songs by Train").only_artists == ("Train",)
+    assert parse("include jazz").genres == ("Jazz",)
+    assert parse("no vocals").adjustments["instrumentalness"] == 0.95
+    assert parse("don't include Taylor Swift").excluded_artists == ("Taylor Swift",)
+
+
+def test_negated_music_cues_do_not_become_positive_targets():
+    from prompt import parse_prompt
+
+    def parse(text):
+        return parse_prompt(text, "Any", [], 15, 50, ["Indie"], {})
+
+    assert parse("not sad, just something for a road trip").mood == "Feel good"
+    quiet = parse("not too upbeat, for morning coffee")
+    assert quiet.mood == "Slow down" and quiet.adjustments["energy"] < 0.4
+    assert parse("not obscure, 10 indie tracks").discovery == 50
+    assert parse("indie tracks I've never heard before").discovery == 100

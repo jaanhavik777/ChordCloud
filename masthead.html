@@ -1,40 +1,193 @@
 <style>
-.stMainBlockContainer { max-width: 72rem; }
+.stApp, .stMain {
+  background-color: #f7ecd5;
+  background-image:
+    radial-gradient(ellipse at 7% 55%, #d6804329 0%, transparent 49%),
+    radial-gradient(ellipse at 95% 21%, #538e812e 0%, transparent 47%),
+    repeating-linear-gradient(112deg, #75481c0d 0 1px, transparent 1px 5px),
+    repeating-linear-gradient(8deg, #fffaf05c 0 1px, transparent 1px 8px);
+  background-attachment: fixed;
+}
+[data-testid="stHeader"] { background: #f7ecd5ef; }
+.stMainBlockContainer { max-width: 75rem; }
+.stMainBlockContainer h2, .stMainBlockContainer h3 {
+  font-family: Georgia, "Times New Roman", serif;
+  font-weight: 700;
+  letter-spacing: -.035em;
+}
+[data-testid="stForm"] {
+  background: #fff9eb;
+  border: 1px solid #b7a88b;
+  border-radius: .4rem;
+  box-shadow: 3px 4px 0 #74533322;
+  padding: clamp(1rem, 2.1vw, 1.55rem);
+}
 .chordcloud-masthead {
-  position: relative; isolation: isolate; overflow: hidden;
-  background: #3423a7; color: #fff1d6; border: 2px solid #20192d;
-  box-shadow: 6px 6px 0 #20192d; margin: 0 6px 1.5rem 0;
-  padding: clamp(1.4rem, 5vw, 4rem);
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, .85fr);
+  align-items: center;
+  isolation: isolate;
+  overflow: hidden;
+  min-height: clamp(17rem, 34vw, 23rem);
+  border: 1px solid #25332d;
+  border-radius: .4rem;
+  background: radial-gradient(ellipse at 0% 100%, #3f242a, transparent 75%), #203630;
+  color: #fff1d1;
+  box-shadow: 5px 6px 0 #a46c3b66;
 }
-.chordcloud-masthead::after {
-  content: ""; position: absolute; z-index: -1; inset: 0;
-  background: radial-gradient(circle, #fff1d64d 1px, transparent 1.5px) 0 0 / 11px 11px;
-  mask-image: linear-gradient(100deg, transparent 48%, black);
-}
-.chordcloud-name {
-  display: block; color: #fbd766; font-weight: 850;
-  letter-spacing: .14em; text-transform: uppercase;
+.chordcloud-title {
+  z-index: 1;
+  padding: clamp(1.55rem, 5vw, 4.2rem);
 }
 .chordcloud-masthead h1 {
-  color: inherit; padding: .35rem 0; margin: 0; font-size: clamp(2.5rem, 7vw, 5.4rem);
-  line-height: .92; font-weight: 950; letter-spacing: -.055em; text-transform: uppercase;
+  color: inherit;
+  padding: 0;
+  margin: 0;
+  font-family: Georgia, "Times New Roman", serif;
+  font-size: clamp(2.55rem, 6.25vw, 5.6rem);
+  font-weight: 700;
+  line-height: 1;
+  letter-spacing: -.067em;
+  text-wrap: balance;
 }
-.chordcloud-masthead p { font-size: 1.03rem; margin: .9rem 0 0; max-width: 27em; }
+.chordcloud-masthead p {
+  margin: .95rem 0 0;
+  max-width: 22rem;
+  color: #f1ddbf;
+  font-size: clamp(.92rem, 1.5vw, 1.06rem);
+  line-height: 1.55;
+}
+.chordcloud-vinyl-art {
+  position: absolute;
+  inset: 0 0 0 47%;
+  background:
+    repeating-linear-gradient(15deg, #2d494d20 0 1px, transparent 1px 5px),
+    linear-gradient(120deg, #345756 0%, #6cad97 48%, #df9c4b 100%);
+}
+.chordcloud-vinyl-art::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, #203630, transparent 35%);
+}
+.chordcloud-sleeve {
+  position: absolute;
+  width: min(65%, 19rem);
+  aspect-ratio: 1;
+  top: 50%;
+  left: 49%;
+  transform: translate(-50%, -50%) rotate(-12deg);
+  border: 1px solid #f5cc8b;
+  background:
+    repeating-linear-gradient(0deg, #fff4cc27 0 1px, transparent 1px 4px),
+    linear-gradient(135deg, #a94328 0 40%, #e67842 40% 56%, #e3a24f 56% 83%, #f3d798 83%);
+  box-shadow: .65rem .8rem 1.7rem #182d29aa;
+}
 .chordcloud-record {
-  z-index: -1; position: absolute; right: 1%; top: 50%; width: min(34%, 23rem);
-  aspect-ratio: 1; border-radius: 50%; transform: translateY(-50%) rotate(-18deg);
-  background: radial-gradient(circle, #231832 0 2%, #ffe4b9 2.4% 4%, #ff9d50 4.3% 22%,
-              transparent 22.5%), repeating-radial-gradient(circle, #20192d 0 5px, #382a48 6px 7px);
-  box-shadow: 0 0 0 .24rem #ffecce, 1.25rem .55rem 0 #f583ad;
+  position: absolute;
+  width: min(86%, 24rem);
+  aspect-ratio: 1;
+  top: 50%;
+  left: 63%;
+  border-radius: 50%;
+  transform: translate(-50%, -50%);
+  background:
+    repeating-radial-gradient(circle, #ffffff00 0 3px, #ffffff20 4px, #00000060 5px 6px),
+    conic-gradient(from -20deg, #141512, #4a4a43, #151613, #1a1b17, #4b4b43, #10110e, #141512);
+  border: 1px solid #151511;
+  box-shadow: 1rem 1.6rem 2.8rem #19170e85, inset 0 0 1.2rem #070806;
+  overflow: hidden;
+  animation: chordcloud-spin 22s linear infinite;
 }
-@media (max-width: 700px) {
-  .chordcloud-record { width: 8.5rem; right: -3rem; top: 20%; opacity: .43; }
-  .chordcloud-masthead p { max-width: 22em; }
+.chordcloud-record::after {
+  content: "";
+  position: absolute;
+  inset: 30%;
+  border: 1px solid #15151180;
+  border-radius: 50%;
+  background: radial-gradient(circle, #161512 0 4%, #f6e0ac 4.3% 6%, transparent 6.4%),
+    conic-gradient(#f2c76e 0 100deg, #dd663b 100deg 225deg, #5eaca0 225deg);
+  box-shadow: inset 0 0 0 4px #f6e0ac50;
+}
+.chordcloud-motion {
+  position: absolute;
+  z-index: 2;
+  right: .7rem;
+  bottom: .7rem;
+  display: flex;
+  align-items: center;
+  gap: .4rem;
+  padding: .3rem .58rem;
+  border-radius: .24rem;
+  color: #fff2d6;
+  background: #21312eea;
+  font: 600 .72rem/1.4 system-ui, sans-serif;
+  cursor: pointer;
+}
+.chordcloud-motion input { margin: 0; accent-color: #e7ad60; }
+.chordcloud-masthead:has(#chordcloud-pause:checked) .chordcloud-record {
+  animation-play-state: paused;
+}
+@keyframes chordcloud-spin {
+  to { transform: translate(-50%, -50%) rotate(360deg); }
+}
+@keyframes chordcloud-track-in {
+  from { opacity: 0; transform: translateY(.2rem); }
+  to { opacity: 1; transform: none; }
+}
+.chordcloud-tracklist {
+  margin: 0;
+  padding: .2rem .85rem .2rem 2.8rem;
+  max-height: 30rem;
+  overflow-y: auto;
+  border: 1px solid #b7a88b;
+  border-radius: .45rem;
+  background: #fff9eb;
+}
+.chordcloud-tracklist:focus-visible { outline: 2px solid #9e402a; outline-offset: 2px; }
+.chordcloud-tracklist li { padding: .7rem .25rem .7rem .18rem; transition: background-color .16s ease; }
+.chordcloud-tracklist li:hover, .chordcloud-tracklist li:focus-within { background: #efd9af65; }
+.chordcloud-tracklist li:nth-child(-n+6) { animation: chordcloud-track-in .3s ease both; }
+.chordcloud-tracklist li:nth-child(2n) { animation-delay: .045s; }
+.chordcloud-tracklist li + li { border-top: 1px solid #e9e1d2; }
+.chordcloud-tracklist li::marker { color: #9e402a; font: .8rem ui-monospace, monospace; }
+.chordcloud-track {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: .35rem 1rem;
+  flex-wrap: wrap;
+}
+.chordcloud-track-details { min-width: 0; flex: 1 1 9rem; overflow-wrap: anywhere; }
+.chordcloud-track-details strong { display: block; line-height: 1.28; }
+.chordcloud-track-details small { display: block; margin-top: .18rem; color: #5d554a; line-height: 1.35; }
+.chordcloud-track a { flex: none; color: #2d5350; font-size: .82rem; font-weight: 650; }
+.chordcloud-track a:hover { color: #9e402a; }
+@media (max-width: 650px) {
+  .chordcloud-masthead { display: block; min-height: 12.5rem; }
+  .chordcloud-title { position: relative; width: 84%; padding-right: .75rem; }
+  .chordcloud-masthead h1 { font-size: clamp(1.75rem, 8vw, 2.55rem); }
+  .chordcloud-masthead p { max-width: 14rem; }
+  .chordcloud-vinyl-art { inset-inline-start: 52%; }
+  .chordcloud-record { width: 11rem; left: 82%; }
+  .chordcloud-sleeve { width: 7.7rem; left: 76%; }
+  .chordcloud-tracklist { padding-inline: 2rem .65rem; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .chordcloud-record, .chordcloud-tracklist li:nth-child(-n+6) { animation: none; }
+  .chordcloud-motion { display: none; }
+  .chordcloud-tracklist li { transition: none; }
 }
 </style>
 <header class="chordcloud-masthead">
-  <span class="chordcloud-name">ChordCloud</span>
-  <h1>Mix by<br>mood.</h1>
-  <p>Build a mix for how you feel and save it to your Spotify library.</p>
-  <div class="chordcloud-record" aria-hidden="true"></div>
+  <div class="chordcloud-title">
+    <h1>ChordCloud</h1>
+    <p>Build a mix for how you feel and save it to Spotify.</p>
+  </div>
+  <div class="chordcloud-vinyl-art" aria-hidden="true">
+    <div class="chordcloud-sleeve"></div>
+    <div class="chordcloud-record"></div>
+  </div>
+  <label class="chordcloud-motion"><input id="chordcloud-pause" type="checkbox"> Pause vinyl</label>
 </header>

@@ -4,9 +4,19 @@ ChordCloud builds Spotify playlists from natural-language requests and optional
 controls. Try `15 upbeat electronic tracks like "Daft Punk", no vocals` or
 `10 jazz tracks for studying, no pop`. Connect Spotify to save a private
 playlist, open individual tracks, or download the mix as a CSV.
+Choose **Review prompt** to check and change the inferred settings before
+generating, or **Build playlist** to generate immediately.
+Leave **Mood** on **Any** to infer a mood from supported situations, such as
+“how the world feels after your worst exam,” “morning coffee,”
+“main character energy,” or “10 indie tracks for golden hour.” If the prompt gives no mood cue,
+the mix can use genre, artist, and discovery preferences without a mood target.
+After building, choose a track under **Edit this mix** to keep it, replace it
+in place, or remove it. Spotify and CSV export use the edited track order.
 Use **Quick picks** to browse styles such as Global & Regional, Electronic &
 Dance, or Lo-fi & Chill Beats. A genre in your prompt or the genre filter takes
 precedence over the quick pick.
+Broad requests such as `party` leave out tracks tagged with regional styles.
+Request a regional genre or artist explicitly to include it.
 
 ## Run locally
 
@@ -63,7 +73,10 @@ new requests for that access. [Spotify quota modes](https://developer.spotify.co
 
 The local prompt interpreter extracts supported moods, genres, genre exclusions,
 artist references, track counts, and discovery preferences. Use `like "artist"`
-for similar artists and `by "artist"` for tracks by that artist. Audio preferences
+for similar artists, `include "artist"` to add at least one track by that artist,
+and `by "artist"` to restrict the mix to that artist. You can combine artists
+or ask to exclude artists and genres, such as `indie, include Tame Impala and MGMT, no pop or jazz`.
+Artist filters use the catalog’s lead artist credit. Audio preferences
 such as “no vocals” influence ranking based on audio features.
 
 The ranker scores catalog tracks against targets for energy, valence,
@@ -99,7 +112,8 @@ The loader preserves source genre memberships and deduplicates Spotify IDs in
 each mix. Genre-filtered requests use tagged tracks. K-pop and subgenres such as
 hyperpop, phonk, and Desi hip-hop also use curated artist credits as a proxy for
 track-level genre. Hindi Film includes a subset of Filmi tracks based on artist
-credits, a proxy for language.
+credits, a proxy for language. **Bollywood** is a separate genre option that uses
+known soundtrack tracks and Filmi tracks with matching artist and soundtrack-title credits.
 The optional downloads are ignored by Git. For hosting, provision the datasets
 alongside the app and review the source terms, particularly the Parquet dataset's
 ODbL and upstream licensing notes.

@@ -18,6 +18,7 @@ EXPANDED_CATALOG = DATA_DIR / "spotify-expanded.parquet"
 UNTAGGED = "Untagged"
 FEATURES = ("energy", "valence", "danceability", "acousticness", "instrumentalness")
 MOODS = {
+    "Any": (0.5, 0.5, 0.5, 0.5, 0.5),
     "Focus": (0.30, 0.45, 0.38, 0.72, 0.90),
     "Slow down": (0.25, 0.38, 0.42, 0.75, 0.36),
     "Feel good": (0.65, 0.87, 0.73, 0.25, 0.05),
@@ -55,9 +56,16 @@ GENRE_PICKS = {
     "Electronic & Dance": ("Electronic", "Dance", "House", "Techno", "Phonk"),
     "Indie & Alternative": ("Indie", "Alternative", "Indie Rock", "Indie Pop", "Alternative Rock"),
     "Rock & Punk": ("Pop-Punk", "Shoegaze", "Nu-Metal", "Punk Rock"),
-    "Global & Regional": ("K-Pop", "Afrobeats", "Latin", "Reggaeton", "Desi Hip-Hop", "Desi Pop", "Hindi Film", "Filmi"),
+    "Global & Regional": ("K-Pop", "Afrobeats", "Latin", "Reggaeton", "Desi Hip-Hop", "Desi Pop", "Bollywood", "Hindi Film", "Filmi"),
     "Lo-fi & Chill Beats": ("Lo-Fi", "Chill"),
 }
+REGIONAL_GENRES = frozenset({
+    "K-Pop", "J-Pop", "J Dance", "J Idol", "J Rock", "Cantopop", "Mandopop",
+    "Afrobeat", "Afrobeats", "Desi Hip-Hop", "Desi Pop", "Bollywood", "Filmi", "Hindi Film",
+    "Indian", "Latin", "Latino", "Reggaeton", "Salsa", "Tango", "Samba", "Forro",
+    "Pagode", "Sertanejo", "Mpb", "Brazil", "Reggae", "Dancehall", "World",
+    "Spanish", "French", "German", "Swedish", "Turkish", "Iranian", "Malay",
+})
 # Snapshots omit some contemporary tags. Add them using artist credits.
 ARTIST_GENRES = {
     "Bedroom Pop": ("Clairo", "beabadoobee", "Cavetown", "Rex Orange County", "Cuco", "mxmtoon", "Men I Trust", "Boy Pablo"),
@@ -74,6 +82,9 @@ ARTIST_GENRES = {
     "Shoegaze": ("Slowdive", "Ride", "My Bloody Valentine", "Lush", "Nothing", "Whirr", "DIIV", "Chapterhouse", "Catherine Wheel"),
     "Nu-Metal": ("Korn", "Limp Bizkit", "Linkin Park", "Deftones", "Coal Chamber", "Static-X", "Papa Roach", "Mudvayne"),
     "Afrobeats": ("Burna Boy", "Wizkid", "Davido", "Rema", "Tems", "Ayra Starr", "Fireboy DML", "Asake", "Omah Lay", "CKay", "Oxlade", "BNXN"),
+    "Latin": ("Daddy Yankee", "Feid", "Bad Bunny", "Rauw Alejandro", "J Balvin",
+              "Karol G", "Ozuna", "Anuel AA", "Myke Towers", "Maluma", "Natti Natasha",
+              "Wisin & Yandel", "Don Omar", "Nicky Jam", "Becky G", "Peso Pluma"),
     "Desi Hip-Hop": ("DIVINE", "Naezy", "Prabh Deep", "Seedhe Maut", "KR$NA", "Raftaar", "Emiway Bantai", "Talha Anjum", "Young Stunners", "Hanumankind"),
     "Desi Pop": ("Ritviz", "Anuv Jain", "Prateek Kuhad", "Jasleen Royal", "Diljit Dosanjh", "AP Dhillon", "Jasleen Aulakh", "King", "The Local Train"),
     "Lo-Fi": ("Jinsang", "idealism", "potsu", "Kupla", "Nujabes", "J Dilla", "Tomppabeats", "eevee", "Wun Two", "J'san", "Chillhop Music", "Sleepy Fish"),
@@ -149,10 +160,18 @@ def load_catalog(path: Path | None = None, *, sources: tuple[Path, ...] | None =
     # Source K-pop tags have unrelated tracks. Use high-confidence artist credits.
     k_pop = catalog["catalog_artist_key"].isin(K_POP_ARTISTS)
     catalog.loc[catalog["genre"].eq("K-Pop") & ~k_pop, "genre"] = UNTAGGED
+    verified_film_tracks = catalog[catalog["track_id"].isin(HINDI_FILM_TRACKS)]
+    hindi_filmi = filmi.loc[hindi_artist]
+    # Require a soundtrack credit in addition to the Filmi tag and artist match.
+    soundtrack_credits = hindi_filmi["track_name"].str.contains(
+        r"(?i)\bfrom\s+[\"“']|\boriginal (?:motion picture )?soundtrack\b", regex=True,
+    )
     regional = [
         catalog[k_pop].assign(genre="K-Pop"),
-        catalog[catalog["track_id"].isin(HINDI_FILM_TRACKS)].assign(genre="Hindi Film"),
-        filmi[hindi_artist].assign(genre="Hindi Film"),
+        verified_film_tracks.assign(genre="Hindi Film"),
+        hindi_filmi.assign(genre="Hindi Film"),
+        verified_film_tracks.assign(genre="Bollywood"),
+        hindi_filmi.loc[soundtrack_credits].assign(genre="Bollywood"),
     ]
     artist_keys_by_genre = {
         genre: {artist_key(name) for name in names} for genre, names in ARTIST_GENRES.items()
@@ -172,7 +191,12 @@ def load_catalog(path: Path | None = None, *, sources: tuple[Path, ...] | None =
     overlap = catalog[catalog["genre"].isin(extra["genre"].unique())]
     existing = pd.MultiIndex.from_frame(overlap[["track_id", "genre"]])
     extra = extra.loc[~pd.MultiIndex.from_frame(extra[["track_id", "genre"]]).isin(existing)]
-    return pd.concat([catalog, extra], ignore_index=True)
+    catalog = pd.concat([catalog, extra], ignore_index=True)
+    regional_ids = catalog.loc[catalog["genre"].isin(REGIONAL_GENRES), "track_id"].unique()
+    catalog["regional_track"] = pc.is_in(
+        pa.array(catalog["track_id"]), value_set=pa.array(regional_ids),
+    ).to_numpy(zero_copy_only=False)
+    return catalog
 
 
 def recommend(
@@ -187,6 +211,8 @@ def recommend(
     only_artists: tuple[str, ...] = (),
     excluded_genres: tuple[str, ...] = (),
     adjustments: dict[str, float] | None = None,
+    excluded_track_ids: tuple[str, ...] = (),
+    separate_regional: bool = False,
 ) -> pd.DataFrame:
     """Blend audio-feature distance, co-listening affinity, and popularity."""
     if length < 1 or not 0 <= discovery <= 100:
@@ -194,6 +220,26 @@ def recommend(
     if "catalog_artist_key" not in catalog:
         catalog = catalog.assign(catalog_artist_key=catalog["artist_name"].map(artist_key))
     pool = catalog[catalog["genre"].isin(genres)] if genres else catalog
+    seed_keys = {artist_key(artist) for artist in similar_artists}
+    if separate_regional and not only_artists:
+        opted_in = REGIONAL_GENRES.intersection(genres)
+        if seed_keys:
+            seed_genres = catalog.loc[catalog["catalog_artist_key"].isin(seed_keys), "genre"]
+            opted_in = opted_in.union(REGIONAL_GENRES.intersection(seed_genres))
+        if opted_in and not genres:
+            pool = pool[pool["genre"].isin(opted_in)]
+        else:
+            if "regional_track" in pool:
+                regional = pool["regional_track"]
+            else:
+                tagged_ids = catalog.loc[catalog["genre"].isin(REGIONAL_GENRES), "track_id"]
+                regional = pool["track_id"].isin(tagged_ids)
+            if opted_in:
+                allowed_ids = catalog.loc[catalog["genre"].isin(opted_in), "track_id"].unique()
+                regional = regional & ~pool["track_id"].isin(allowed_ids)
+            pool = pool[~regional]
+    if excluded_track_ids:
+        pool = pool[~pool["track_id"].isin(excluded_track_ids)]
     if excluded_genres:
         excluded_ids = catalog.loc[catalog["genre"].isin(excluded_genres), "track_id"]
         pool = pool[~pool["track_id"].isin(excluded_ids)]
@@ -201,8 +247,9 @@ def recommend(
         pool = pool[pool["catalog_artist_key"].isin(map(artist_key, only_artists))]
     targets = pd.Series(MOODS[mood], index=FEATURES)
     weights = pd.Series(WEIGHTS, index=FEATURES)
+    if mood == "Any" and not similar_artists:
+        weights.loc[~weights.index.isin(adjustments or {})] = 0
     if similar_artists:
-        seed_keys = {artist_key(artist) for artist in similar_artists}
         exemplars = (
             catalog[catalog["catalog_artist_key"].isin(seed_keys)]
             .sort_values("popularity", ascending=False)
@@ -211,14 +258,18 @@ def recommend(
         )
         if not exemplars.empty:
             profile = exemplars.groupby("catalog_artist_key")[list(FEATURES)].median().mean()
-            targets = 0.55 * targets + 0.45 * profile
+            targets = profile if mood == "Any" else 0.55 * targets + 0.45 * profile
         if not only_artists:
             pool = pool[~pool["catalog_artist_key"].isin(seed_keys)]
     for feature, value in (adjustments or {}).items():
         targets[feature] = value
-    delta = pool[list(FEATURES)].to_numpy(dtype=np.float32) - targets.to_numpy(dtype=np.float32)
-    distance = np.square(delta) @ weights.to_numpy(dtype=np.float32)
-    content = 1 - np.sqrt(distance / weights.sum())
+    weight_total = weights.sum()
+    if weight_total:
+        delta = pool[list(FEATURES)].to_numpy(dtype=np.float32) - targets.to_numpy(dtype=np.float32)
+        distance = np.square(delta) @ weights.to_numpy(dtype=np.float32)
+        content = 1 - np.sqrt(distance / weight_total)
+    else:
+        content = np.ones(len(pool), dtype=np.float32)
     score = content
     if similar_artists and affinity_model is not None:
         affinity = artist_affinity(affinity_model, list(similar_artists))
@@ -226,6 +277,8 @@ def recommend(
             co_listening = pool["catalog_artist_key"].map(affinity).fillna(0).to_numpy()
             score = (1 - COLLABORATIVE_WEIGHT) * content + COLLABORATIVE_WEIGHT * co_listening
     familiarity = (50 - discovery) / 50
+    if mood == "Any" and not weight_total and discovery == 50:
+        familiarity = 0.25
     scores = score + 0.17 * familiarity * pool["popularity"].to_numpy() / 100
     order = np.argsort(-scores, kind="stable")
     ranked_ids = pool["track_id"].iloc[order]
