@@ -6,6 +6,8 @@ from html import escape
 from inspect import signature
 from os import environ
 from pathlib import Path
+from secrets import token_urlsafe
+from string import punctuation
 from urllib.parse import quote
 
 import pandas as pd
@@ -19,6 +21,13 @@ from spotify import LoginAttempts, SpotifyConfig, SpotifyError, SpotifySession
 
 
 DISCOVERY_LEVELS = {"More familiar": 0, "Balanced": 50, "Deeper cuts": 100}
+KNOWN_GENRES = tuple(dict.fromkeys(genre for group in GENRE_PICKS.values() for genre in group))
+MARKDOWN_ESCAPES = str.maketrans({char: "\\" + char for char in punctuation})
+
+
+def markdown_text(value: str) -> str:
+    """Render catalog or prompt text literally in Streamlit's Markdown widgets."""
+    return " ".join(value.split()).translate(MARKDOWN_ESCAPES)
 
 
 @st.cache_resource
@@ -61,27 +70,28 @@ def spotify_config() -> SpotifyConfig | None:
 
 def spotify_controls(config: SpotifyConfig | None) -> None:
     if config is None:
-        st.caption("Spotify account linking is unavailable on this deployment.")
+        st.caption("Connect Spotify is unavailable here. You can still build mixes and download them as CSV.")
         return
 
     session = st.session_state
     if "spotify_token" not in session:
-        state = session.get("spotify_state")
-        if not state:
+        attempt = session.get("spotify_login")
+        if not attempt:
             if st.button("Connect Spotify", type="primary"):
                 try:
-                    session.spotify_state = login_attempts().begin()
+                    session.spotify_login = (login_attempts().begin(), token_urlsafe(32))
                     st.rerun()
                 except SpotifyError as exc:
                     st.error(str(exc))
             return
 
-        st.link_button("Open Spotify authorization ↗", config.authorize_url(state))
+        state, verifier = attempt
+        st.link_button("Open Spotify authorization ↗", config.authorize_url(state, verifier))
         st.caption("Authorize in the new tab, then return here to finish connecting.")
         finish, cancel = st.columns(2)
         if cancel.button("Cancel connection"):
             login_attempts().cancel(state)
-            del session.spotify_state
+            del session.spotify_login
             st.rerun()
         if finish.button("Finish connecting", type="primary"):
             try:
@@ -89,17 +99,14 @@ def spotify_controls(config: SpotifyConfig | None) -> None:
                 if outcome is None:
                     st.info("Waiting for Spotify authorization in the other tab.")
                 else:
-                    del session.spotify_state
+                    del session.spotify_login
                     code, denied = outcome
                     if denied:
                         raise SpotifyError("Spotify authorization was declined. You can connect again.")
-                    session.spotify_token = SpotifySession.exchange(
-                        config, grant_type="authorization_code", code=code,
-                        redirect_uri=config.redirect_uri,
-                    )
+                    session.spotify_token = SpotifySession.exchange(config, code=code, verifier=verifier)
                     st.rerun()
             except SpotifyError as exc:
-                session.pop("spotify_state", None)
+                session.pop("spotify_login", None)
                 st.error(str(exc))
                 if st.button("Start over", key="spotify_retry"):
                     st.rerun()
@@ -144,6 +151,20 @@ def spotify_save(config: SpotifyConfig, mood: str, track_ids: tuple[str, ...]) -
             st.rerun()
 
 
+def render_privacy() -> None:
+    with st.expander("Privacy and Spotify access"):
+        st.write(
+            "Your prompt and mix stay in your ChordCloud session. If you connect Spotify, "
+            "ChordCloud uses temporary access to save private playlists on your account. "
+            "It sends Spotify the playlist name and track IDs when you choose to save. "
+            "It doesn’t request your listening history or use your Spotify account data for ranking."
+        )
+        st.write(
+            "Disconnect Spotify clears the connection from this session. You can revoke "
+            "ChordCloud’s access from your [Spotify account settings](https://www.spotify.com/account/apps/)."
+        )
+
+
 @st.cache_resource(show_spinner="Loading the track catalog…", max_entries=1)
 def get_catalog(source_versions: tuple[tuple[Path, int, int], ...]):
     catalog = load_catalog(sources=tuple(path for path, _, _ in source_versions))
@@ -184,7 +205,7 @@ def rank_mix(
     try:
         affinity = get_affinity() if intent.similar_artists else None
     except (OSError, ValueError):
-        logging.exception("Unable to load the artist affinity model")
+        logging.error("Unable to load the artist affinity model")
         affinity = None
     return recommend(
         catalog, intent.mood, list(intent.genres), length, intent.discovery,
@@ -197,7 +218,9 @@ def rank_mix(
 
 def build_mix(catalog: pd.DataFrame, intent: Intent) -> None:
     clear_mix_edits()
-    if getattr(intent, "missing_only_artists", ()) and not intent.only_artists:
+    if getattr(intent, "unavailable_genres", ()) or (
+        getattr(intent, "missing_only_artists", ()) and not intent.only_artists
+    ):
         st.session_state.playlist_result = (intent, catalog.iloc[:0])
         return
     chosen = []
@@ -229,9 +252,13 @@ def review_prompt(catalog: pd.DataFrame, available_genres: list[str]) -> None:
     draft = session.prompt_review
     st.subheader("Review your mix")
     st.caption("Check how ChordCloud read your request. Change any settings before building.")
+    unavailable = getattr(draft, "unavailable_genres", ())
+    if unavailable:
+        st.warning(f"This catalog has no tracks tagged {markdown_text(', '.join(unavailable))}.")
+        st.caption("Choose replacement genres below, or leave the list empty for a general mix.")
     missing_artists = (*draft.unknown_artists, *getattr(draft, "missing_only_artists", ()))
     if missing_artists:
-        st.warning(f"Artist names I couldn’t match: {', '.join(missing_artists)}")
+        st.warning(f"Artist names I couldn’t match: {markdown_text(', '.join(missing_artists))}")
     elif not getattr(draft, "recognized", True):
         st.info("I couldn’t identify preferences in the prompt. You can set them here.")
 
@@ -264,7 +291,9 @@ def review_prompt(catalog: pd.DataFrame, available_genres: list[str]) -> None:
             "Audio preferences", list(draft.adjustments), default=list(draft.adjustments),
             format_func=lambda feature: f"{feature.capitalize()} · {draft.adjustments[feature]:.0%} target",
         ) if draft.adjustments else []
-        build = st.form_submit_button("Build reviewed mix", type="primary")
+        build = st.form_submit_button(
+            "Build without unavailable genres" if unavailable else "Build reviewed mix", type="primary",
+        )
         cancel = st.form_submit_button("Cancel review")
 
     if cancel:
@@ -279,11 +308,48 @@ def review_prompt(catalog: pd.DataFrame, available_genres: list[str]) -> None:
             length=length, discovery=DISCOVERY_LEVELS[discovery], similar_artists=tuple(similar),
             only_artists=tuple(only), adjustments={feature: draft.adjustments[feature] for feature in adjustments},
             unknown_artists=(), recognized=True, include_artists=tuple(include_artists),
-            excluded_artists=tuple(excluded_artists), missing_only_artists=(),
+            excluded_artists=tuple(excluded_artists), missing_only_artists=(), unavailable_genres=(),
         )
         build_mix(catalog, intent)
         del session.prompt_review
         st.rerun()
+
+
+def refresh_mix(catalog: pd.DataFrame, intent: Intent, tracks: pd.DataFrame) -> None:
+    session = st.session_state
+    kept = session.setdefault("mix_kept", set())
+    discarded = session.setdefault("mix_discarded", set())
+    protected = set(kept)
+    for artist in getattr(intent, "include_artists", ()):
+        matches = tracks.loc[tracks["catalog_artist_key"].eq(artist_key(artist)), "track_id"]
+        if not matches.empty and not protected.intersection(matches):
+            protected.add(matches.iloc[0])
+
+    replaceable = ~tracks["track_id"].isin(protected)
+    remaining = int(replaceable.sum())
+    if remaining == 0:
+        session.mix_edit_feedback = "Every track is kept or included by request."
+        return
+
+    used = set(tracks["track_id"]) | discarded
+    alternatives = rank_mix(catalog, intent, remaining + len(tracks) + 30, tuple(used))
+    if not alternatives.empty:
+        song_keys = pd.MultiIndex.from_frame(tracks[["artist_key", "title_key"]])
+        alternative_keys = pd.MultiIndex.from_frame(alternatives[["artist_key", "title_key"]])
+        alternatives = alternatives.loc[~alternative_keys.isin(song_keys)]
+    count = min(remaining, len(alternatives))
+    if count == 0:
+        session.mix_edit_feedback = "There are no fresh tracks matching these settings."
+        return
+
+    positions = replaceable.to_numpy().nonzero()[0][:count]
+    updated = tracks.reset_index(drop=True).copy()
+    discarded.update(updated.iloc[positions]["track_id"])
+    changed = alternatives.iloc[:count].set_axis(positions)
+    updated = pd.concat([updated.drop(positions), changed]).sort_index()
+    session.playlist_result = (intent, updated)
+    session.mix_alternates = alternatives.iloc[count:]
+    session.mix_edit_feedback = f"Refreshed {count} of {remaining} tracks eligible for replacement."
 
 
 def edit_mix(catalog: pd.DataFrame, intent: Intent, tracks: pd.DataFrame) -> None:
@@ -291,7 +357,13 @@ def edit_mix(catalog: pd.DataFrame, intent: Intent, tracks: pd.DataFrame) -> Non
     kept = session.setdefault("mix_kept", set())
     st.markdown("**Edit this mix**")
     if feedback := session.pop("mix_edit_feedback", None):
-        st.success(feedback)
+        st.info(markdown_text(feedback))
+    if st.button(
+        "Try another mix", help="Refresh tracks while keeping your settings and any tracks you kept.",
+    ):
+        with st.spinner("Finding fresh tracks…"):
+            refresh_mix(catalog, intent, tracks)
+        st.rerun()
     labels = {
         position: f"{position + 1}. {row.track_name} · {row.artist_name}"
         + (" · Kept" if row.track_id in kept else "")
@@ -377,14 +449,20 @@ def main() -> None:
             "to load the current playlist engine."
         )
         return
-    config = spotify_config()
-    spotify_controls(config)
+    try:
+        config = spotify_config()
+    except SpotifyError as exc:
+        st.warning(str(exc))
+        config = None
+    else:
+        spotify_controls(config)
+    render_privacy()
 
     try:
         sources = tuple((path, stat.st_size, stat.st_mtime_ns) for path in catalog_files() for stat in [path.stat()])
         catalog, artists, available_genres = get_catalog(sources)
     except (OSError, ValueError):
-        logging.exception("Unable to load the track catalog")
+        logging.error("Unable to load the track catalog")
         st.error("The track catalog couldn’t be loaded. Please try again later.")
         return
 
@@ -430,9 +508,9 @@ def main() -> None:
     if submitted or review:
         intent = parse_prompt(
             prompt, mood, genres or picks.get(pick, []), length, DISCOVERY_LEVELS[discovery],
-            available_genres, artists,
+            available_genres, artists, known_genres=KNOWN_GENRES,
         )
-        if review:
+        if review or intent.unavailable_genres:
             st.session_state.prompt_review = intent
             st.session_state.prompt_review_version = st.session_state.get("prompt_review_version", 0) + 1
         else:
@@ -463,25 +541,26 @@ def main() -> None:
             details.append(f"By {', '.join(intent.only_artists)}")
         if artists_to_exclude := getattr(intent, "excluded_artists", ()):
             details.append(f"Without {', '.join(artists_to_exclude)}")
-        st.caption(" · ".join(details))
+        st.caption(markdown_text(" · ".join(details)))
         if conflicting_genres := set(intent.genres).intersection(intent.excluded_genres):
-            st.warning(f"Requested and excluded: {', '.join(sorted(conflicting_genres))}. You can resolve this in Review prompt.")
+            names = markdown_text(", ".join(sorted(conflicting_genres)))
+            st.warning(f"Requested and excluded: {names}. You can resolve this in Review prompt.")
         requested_artists = getattr(intent, "include_artists", ())
         if requested_artists:
             matched_keys = set(tracks["catalog_artist_key"])
             matched = [name for name in requested_artists if artist_key(name) in matched_keys]
             if matched:
-                st.caption(f"Included by request: {', '.join(matched)}")
+                st.caption(f"Included by request: {markdown_text(', '.join(matched))}")
                 if intent.genres and tracks.loc[
                     tracks["catalog_artist_key"].isin(map(artist_key, matched)), "genre"
                 ].isin(intent.genres).eq(False).any():
                     st.caption("Some requested artist tracks fall outside the selected genres.")
             missing = [name for name in requested_artists if name not in matched]
             if missing:
-                st.warning(f"This mix has no matching track by {', '.join(missing)}.")
+                st.warning(f"This mix has no matching track by {markdown_text(', '.join(missing))}.")
         missing_artists = (*intent.unknown_artists, *getattr(intent, "missing_only_artists", ()))
         if missing_artists:
-            st.warning(f"Artist names I couldn’t match: {', '.join(missing_artists)}")
+            st.warning(f"Artist names I couldn’t match: {markdown_text(', '.join(missing_artists))}")
         if tracks.empty and st.session_state.get("mix_discarded"):
             st.info("This mix is empty. Build another playlist to start fresh.")
             return

@@ -5,6 +5,73 @@ import pandas as pd
 from playlist import CATALOG_PATH, load_catalog, playlist_csv, recommend
 
 
+def test_missing_prompt_genres_do_not_inherit_builder_genres():
+    from app import KNOWN_GENRES
+    from prompt import parse_prompt
+
+    def parse(text):
+        return parse_prompt(text, "Any", ["Pop"], 15, 50, ["Pop", "Jazz"], {}, known_genres=KNOWN_GENRES)
+
+    missing = parse("15 bedroom pop and phonk tracks")
+    assert missing.genres == ()
+    assert missing.unavailable_genres == ("Bedroom Pop", "Phonk")
+    assert missing.recognized
+
+    mixed = parse("jazz and phonk")
+    assert mixed.genres == ("Jazz",)
+    assert mixed.unavailable_genres == ("Phonk",)
+    assert parse("jazz, no phonk").unavailable_genres == ()
+
+
+def test_refresh_keeps_slots_and_explicit_artists(monkeypatch):
+    from types import SimpleNamespace
+
+    import app
+    from prompt import parse_prompt
+
+    catalog = load_catalog(CATALOG_PATH)
+    intent = parse_prompt(
+        "jazz, include George Benson", "Focus", [], 5, 50, ["Jazz"], {"georgebenson": "George Benson"},
+    )
+    class Session(dict):
+        __getattr__ = dict.__getitem__
+        __setattr__ = dict.__setitem__
+
+    session = Session()
+    monkeypatch.setattr(app, "st", SimpleNamespace(session_state=session))
+    app.build_mix(catalog, intent)
+    original = session.playlist_result[1]
+    session.mix_kept = {original.iloc[2]["track_id"]}
+    assert original.iloc[0]["catalog_artist_key"] == "georgebenson"
+
+    app.refresh_mix(catalog, intent, original)
+    refreshed_intent, refreshed = session.playlist_result
+    assert refreshed_intent == intent
+    assert len(refreshed) == len(original)
+    assert refreshed["track_id"].is_unique
+    assert refreshed.iloc[[0, 2]]["track_id"].tolist() == original.iloc[[0, 2]]["track_id"].tolist()
+    assert session.mix_discarded == set(original.iloc[[1, 3, 4]]["track_id"])
+    assert not session.mix_discarded.intersection(refreshed["track_id"])
+
+
+def test_catalog_and_prompt_display_as_literal_text(monkeypatch):
+    import app
+
+    rendered = []
+    monkeypatch.setattr(app.st, "html", rendered.append)
+    app.render_tracklist(pd.DataFrame([{
+        "track_name": 'Song <Live> & "Friends"',
+        "artist_name": "Band;Guest",
+        "genre": "R&B",
+        "track_id": "a" * 22,
+    }]))
+    assert "Song &lt;Live&gt; &amp; &quot;Friends&quot;" in rendered[0]
+    assert 'href="https://open.spotify.com/track/' + "a" * 22 + '"' in rendered[0]
+    assert app.markdown_text("![Artist](https://example.invalid)\nnext line") == (
+        r"\!\[Artist\]\(https\:\/\/example\.invalid\) next line"
+    )
+
+
 def test_bundled_catalog_builds_a_diverse_filtered_mix():
     catalog = load_catalog(CATALOG_PATH)
     focus = recommend(catalog, "Focus", ["Jazz"], 15, 50)
@@ -260,3 +327,50 @@ def test_negated_music_cues_do_not_become_positive_targets():
     assert quiet.mood == "Slow down" and quiet.adjustments["energy"] < 0.4
     assert parse("not obscure, 10 indie tracks").discovery == 50
     assert parse("indie tracks I've never heard before").discovery == 100
+
+
+def test_sentiment_handles_unlisted_phrases_without_reinterpreting_filters():
+    from prompt import parse_prompt
+
+    def parse(text, mood="Any"):
+        return parse_prompt(text, mood, [], 15, 50, ["Gospel", "Pop"], {})
+
+    defeated = parse("I feel defeated")
+    assert defeated.recognized and defeated.mood == "After dark"
+    assert 0 < defeated.adjustments["valence"] < 0.5
+    assert defeated.adjustments["energy"] < 0.4
+    assert parse("What a fantastic day!").mood == "Feel good"
+    assert parse("I feel defeated", "Focus").mood == "Focus"
+    assert parse("I feel awful, play something upbeat").mood == "Feel good"
+    assert parse("no gospel").mood == "Any"
+    assert parse("anything but pop").excluded_genres == ("Pop",)
+    for wording in ("random songs", "surprise me", "I feel awful, give me anything"):
+        intent = parse(wording)
+        assert intent.recognized and intent.mood == "Any" and intent.tagged_only
+    assert not parse("the blue umbrella on a bench").recognized
+
+
+def test_general_pool_excludes_worship_across_genre_labels(tmp_path):
+    from playlist import FEATURES
+
+    path = tmp_path / "tracks.csv"
+    features = dict.fromkeys(FEATURES, 0.5)
+    pd.DataFrame([
+        dict(track_id=letter * 22, track_name=title, artist_name=artist,
+             genre=genre, popularity=80, **features)
+        for letter, title, artist, genre in (
+            ("a", "Amazing Grace", "Band A", "Pop"),
+            ("b", "A Song", "Band B", "Gospel"),
+            ("b", "A Song", "Band B", "Pop"),
+            ("c", "A Different Song", "Band C", "Pop"),
+            ("d", "Graves Into Gardens", "Elevation Worship", "Untagged"),
+        )
+    ]).to_csv(path, index=False)
+    catalog = load_catalog(path)
+    assert set(recommend(catalog, "Any", [], 15, 50).track_id) == {"c" * 22}
+    assert set(recommend(catalog, "Any", ["Pop"], 15, 50).track_id) == {"c" * 22}
+    assert set(recommend(catalog, "Any", ["Gospel"], 15, 50).track_id) == {"b" * 22}
+    assert set(recommend(catalog, "Any", ["Worship"], 15, 50).track_id) == {"a" * 22, "d" * 22}
+    assert set(recommend(
+        catalog, "Any", [], 15, 50, only_artists=("Elevation Worship",),
+    ).track_id) == {"d" * 22}
