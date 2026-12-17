@@ -116,19 +116,21 @@ def spotify_controls(config: SpotifyConfig | None) -> None:
     if st.button("Disconnect Spotify"):
         session.pop("spotify_token", None)
         session.pop("spotify_saves", None)
+        session.pop("spotify_save_errors", None)
         st.rerun()
 
 
 def spotify_save(config: SpotifyConfig, mood: str, track_ids: tuple[str, ...]) -> None:
     session = st.session_state
     saves = session.setdefault("spotify_saves", {})
+    errors = session.setdefault("spotify_save_errors", {})
     mix_key = (mood, track_ids)
     playlist_id, saved = saves.get(mix_key, (None, False))
     if saved:
         st.link_button("Open saved playlist ↗", f"https://open.spotify.com/playlist/{playlist_id}")
         return
 
-    save_error = session.pop("spotify_save_error", None)
+    save_error = errors.get(mix_key)
     if save_error:
         st.error(save_error)
     if playlist_id:
@@ -136,6 +138,7 @@ def spotify_save(config: SpotifyConfig, mood: str, track_ids: tuple[str, ...]) -
 
     label = "Retry adding tracks" if playlist_id else "Save playlist to Spotify"
     if st.button(label, type="primary"):
+        errors.pop(mix_key, None)
         try:
             with st.spinner("Saving your playlist to Spotify…"):
                 token = session.spotify_token.refreshed(config)
@@ -147,7 +150,7 @@ def spotify_save(config: SpotifyConfig, mood: str, track_ids: tuple[str, ...]) -
                 saves[mix_key] = (playlist_id, True)
             st.rerun()
         except SpotifyError as exc:
-            session.spotify_save_error = str(exc)
+            errors[mix_key] = str(exc)
             st.rerun()
 
 
@@ -189,7 +192,7 @@ def reset_builder() -> None:
 
 
 def clear_mix_edits() -> None:
-    for key in ("mix_kept", "mix_alternates", "mix_discarded", "mix_edit_feedback"):
+    for key in ("mix_kept", "mix_alternates", "mix_discarded", "mix_edit_feedback", "mix_undo"):
         st.session_state.pop(key, None)
 
 
@@ -259,6 +262,7 @@ def review_prompt(catalog: pd.DataFrame, available_genres: list[str]) -> None:
     missing_artists = (*draft.unknown_artists, *getattr(draft, "missing_only_artists", ()))
     if missing_artists:
         st.warning(f"Artist names I couldn’t match: {markdown_text(', '.join(missing_artists))}")
+        st.caption("Edit your original prompt to correct the names, or continue without the unmatched requests.")
     elif not getattr(draft, "recognized", True):
         st.info("I couldn’t identify preferences in the prompt. You can set them here.")
 
@@ -291,9 +295,15 @@ def review_prompt(catalog: pd.DataFrame, available_genres: list[str]) -> None:
             "Audio preferences", list(draft.adjustments), default=list(draft.adjustments),
             format_func=lambda feature: f"{feature.capitalize()} · {draft.adjustments[feature]:.0%} target",
         ) if draft.adjustments else []
-        build = st.form_submit_button(
-            "Build without unavailable genres" if unavailable else "Build reviewed mix", type="primary",
-        )
+        if unavailable and missing_artists:
+            build_label = "Build without unavailable matches"
+        elif unavailable:
+            build_label = "Build without unavailable genres"
+        elif missing_artists:
+            build_label = "Build without unmatched artists"
+        else:
+            build_label = "Build reviewed mix"
+        build = st.form_submit_button(build_label, type="primary")
         cancel = st.form_submit_button("Cancel review")
 
     if cancel:
@@ -315,6 +325,33 @@ def review_prompt(catalog: pd.DataFrame, available_genres: list[str]) -> None:
         st.rerun()
 
 
+def remember_mix_edit(intent: Intent, tracks: pd.DataFrame) -> None:
+    session = st.session_state
+    session.mix_undo = (intent, tracks, session.get("mix_alternates"), set(session.get("mix_discarded", ())))
+
+
+def render_undo() -> None:
+    session = st.session_state
+    if "mix_undo" not in session or not st.button("Undo last edit"):
+        return
+    intent, tracks, alternates, discarded = session.pop("mix_undo")
+    session.playlist_result = (intent, tracks)
+    session.mix_alternates = alternates
+    session.mix_discarded = discarded
+    session.mix_kept.intersection_update(tracks["track_id"])
+    session.mix_edit_feedback = "Restored the previous mix."
+    st.rerun()
+
+
+def fresh_tracks(candidates: pd.DataFrame, tracks: pd.DataFrame, used: set[str]) -> pd.DataFrame:
+    if candidates.empty:
+        return candidates
+    song_columns = ["artist_key", "title_key"]
+    songs = pd.MultiIndex.from_frame(tracks[song_columns])
+    choices = pd.MultiIndex.from_frame(candidates[song_columns])
+    return candidates.loc[~candidates["track_id"].isin(used) & ~choices.isin(songs)]
+
+
 def refresh_mix(catalog: pd.DataFrame, intent: Intent, tracks: pd.DataFrame) -> None:
     session = st.session_state
     kept = session.setdefault("mix_kept", set())
@@ -333,10 +370,7 @@ def refresh_mix(catalog: pd.DataFrame, intent: Intent, tracks: pd.DataFrame) -> 
 
     used = set(tracks["track_id"]) | discarded
     alternatives = rank_mix(catalog, intent, remaining + len(tracks) + 30, tuple(used))
-    if not alternatives.empty:
-        song_keys = pd.MultiIndex.from_frame(tracks[["artist_key", "title_key"]])
-        alternative_keys = pd.MultiIndex.from_frame(alternatives[["artist_key", "title_key"]])
-        alternatives = alternatives.loc[~alternative_keys.isin(song_keys)]
+    alternatives = fresh_tracks(alternatives, tracks, used)
     count = min(remaining, len(alternatives))
     if count == 0:
         session.mix_edit_feedback = "There are no fresh tracks matching these settings."
@@ -344,6 +378,7 @@ def refresh_mix(catalog: pd.DataFrame, intent: Intent, tracks: pd.DataFrame) -> 
 
     positions = replaceable.to_numpy().nonzero()[0][:count]
     updated = tracks.reset_index(drop=True).copy()
+    remember_mix_edit(intent, tracks)
     discarded.update(updated.iloc[positions]["track_id"])
     changed = alternatives.iloc[:count].set_axis(positions)
     updated = pd.concat([updated.drop(positions), changed]).sort_index()
@@ -358,6 +393,7 @@ def edit_mix(catalog: pd.DataFrame, intent: Intent, tracks: pd.DataFrame) -> Non
     st.markdown("**Edit this mix**")
     if feedback := session.pop("mix_edit_feedback", None):
         st.info(markdown_text(feedback))
+    render_undo()
     if st.button(
         "Try another mix", help="Refresh tracks while keeping your settings and any tracks you kept.",
     ):
@@ -373,7 +409,7 @@ def edit_mix(catalog: pd.DataFrame, intent: Intent, tracks: pd.DataFrame) -> Non
     selected = tracks.iloc[position]
     track_id = selected["track_id"]
     locked = track_id in kept
-    keep, replace, remove = st.columns(3)
+    keep, replace_column, remove = st.columns(3)
     if keep.button("Unkeep" if locked else "Keep track", width="stretch"):
         if locked:
             kept.discard(track_id)
@@ -381,29 +417,45 @@ def edit_mix(catalog: pd.DataFrame, intent: Intent, tracks: pd.DataFrame) -> Non
             kept.add(track_id)
         st.rerun()
 
-    replace_clicked = replace.button("Replace", disabled=locked, width="stretch")
+    replace_clicked = replace_column.button("Replace", disabled=locked, width="stretch")
     remove_clicked = remove.button("Remove", disabled=locked, width="stretch")
     if not (replace_clicked or remove_clicked):
         return
 
     discarded = session.setdefault("mix_discarded", set())
     replacement = None
+    alternates = session.get("mix_alternates")
     if replace_clicked:
         with st.spinner("Finding a replacement…"):
             used = set(tracks["track_id"]) | discarded
-            alternates = session.get("mix_alternates")
-            if alternates is not None:
-                alternates = alternates[~alternates["track_id"].isin(used)]
-            if alternates is None or alternates.empty:
-                alternates = rank_mix(catalog, intent, 30, tuple(used))
-            session.mix_alternates = alternates
-            if alternates.empty:
+            requested = {
+                artist_key(name): name for name in getattr(intent, "include_artists", ())
+            }
+            key = selected["catalog_artist_key"]
+            last_requested = key in requested and tracks["catalog_artist_key"].eq(key).sum() == 1
+            if last_requested:
+                artist_intent = replace(intent, only_artists=(requested[key],))
+                ranked = rank_mix(catalog, artist_intent, 30, tuple(used))
+                choices = fresh_tracks(ranked, tracks, used)
+                if choices.empty and intent.genres:
+                    ranked = rank_mix(catalog, replace(artist_intent, genres=()), 30, tuple(used))
+                    choices = fresh_tracks(ranked, tracks, used)
+            else:
+                if alternates is not None:
+                    alternates = fresh_tracks(alternates, tracks, used)
+                if alternates is None or alternates.empty:
+                    ranked = rank_mix(catalog, intent, 30 + len(tracks), tuple(used))
+                    alternates = fresh_tracks(ranked, tracks, used)
+                choices = alternates
+            if choices.empty:
                 st.info("There are no more matching replacements. Try broader settings in a new mix.")
                 return
             other_artists = tracks.iloc[[i for i in range(len(tracks)) if i != position]]["artist_key"]
-            different_artist = alternates[~alternates["artist_key"].isin(other_artists)]
-            replacement = (different_artist if not different_artist.empty else alternates).head(1)
+            different_artist = choices[~choices["artist_key"].isin(other_artists)]
+            replacement = (different_artist if not different_artist.empty else choices).head(1)
 
+    remember_mix_edit(intent, tracks)
+    session.mix_alternates = alternates
     parts = [tracks.iloc[:position], tracks.iloc[position + 1:]]
     if replacement is not None:
         parts.insert(1, replacement)
@@ -510,7 +562,11 @@ def main() -> None:
             prompt, mood, genres or picks.get(pick, []), length, DISCOVERY_LEVELS[discovery],
             available_genres, artists, known_genres=KNOWN_GENRES,
         )
-        if review or intent.unavailable_genres:
+        needs_review = (
+            intent.unavailable_genres or intent.unknown_artists or intent.missing_only_artists
+            or set(intent.genres).intersection(intent.excluded_genres)
+        )
+        if review or needs_review:
             st.session_state.prompt_review = intent
             st.session_state.prompt_review_version = st.session_state.get("prompt_review_version", 0) + 1
         else:
@@ -563,6 +619,7 @@ def main() -> None:
             st.warning(f"Artist names I couldn’t match: {markdown_text(', '.join(missing_artists))}")
         if tracks.empty and st.session_state.get("mix_discarded"):
             st.info("This mix is empty. Build another playlist to start fresh.")
+            render_undo()
             return
         if len(tracks) < intent.length and not st.session_state.get("mix_discarded"):
             st.info(f"The catalog has {len(tracks)} matches for this request. You asked for {intent.length}.")
@@ -581,6 +638,14 @@ def main() -> None:
             mime="text/csv",
         )
         with st.expander("How this mix was made"):
+            st.caption("Average audio characteristics of this mix")
+            for feature, label in (
+                ("energy", "Energy"), ("valence", "Musical positivity"),
+                ("danceability", "Danceability"), ("acousticness", "Acoustic character"),
+                ("instrumentalness", "Instrumental character"),
+            ):
+                value = float(tracks[feature].mean())
+                st.progress(value, text=f"{label} · {value:.0%}")
             st.write(
                 "ChordCloud ranks tracks by how closely their energy, positivity, "
                 "danceability, acousticness, and instrumentalness match your mood. "

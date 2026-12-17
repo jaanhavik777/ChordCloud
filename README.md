@@ -18,6 +18,8 @@ After building, choose a track under **Edit this mix** to keep it, replace it
 in place, or remove it. Spotify and CSV export use the edited track order.
 Choose **Try another mix** to refresh the other tracks with the same settings.
 Tracks you kept and one track per fulfilled artist inclusion stay in place.
+Use **Undo last edit** to restore the preceding mix after refreshing, replacing,
+or removing tracks, including when you remove the last track.
 Use **Quick picks** to browse styles such as Global & Regional, Electronic &
 Dance, or Lo-fi & Chill Beats. A genre in your prompt or the genre filter takes
 precedence over the quick pick.

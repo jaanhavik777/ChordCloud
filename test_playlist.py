@@ -54,6 +54,31 @@ def test_refresh_keeps_slots_and_explicit_artists(monkeypatch):
     assert not session.mix_discarded.intersection(refreshed["track_id"])
 
 
+def test_replacement_filters_duplicate_recordings():
+    from app import fresh_tracks
+
+    current = pd.DataFrame([("a", "artist", "song")], columns=["track_id", "artist_key", "title_key"])
+    candidates = pd.DataFrame(
+        [("b", "artist", "song"), ("c", "artist", "other"), ("d", "other", "fresh")],
+        columns=current.columns,
+    )
+    assert fresh_tracks(candidates, current, {"c"})["track_id"].tolist() == ["d"]
+
+
+def test_situations_override_ambiguous_words_and_previous_requests():
+    from prompt import parse_prompt
+
+    for prompt, mood in [
+        ("running on empty", "Slow down"),
+        ("slow dancing", "Romantic"),
+        ("sad, play something for golden hour", "Feel good"),
+        ("academic comeback", "Focus"),
+        ("homesick", "After dark"),
+        ("happy songs for a road trip", "Feel good"),
+    ]:
+        assert parse_prompt(prompt, "Any", [], 15, 50, [], {}).mood == mood
+
+
 def test_catalog_and_prompt_display_as_literal_text(monkeypatch):
     import app
 

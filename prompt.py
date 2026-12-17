@@ -22,24 +22,28 @@ CONTEXT_MOODS = (
     (
         r"\b(?:worst\s+(?:exam|day)|(?:failed|bombed|flunked)\s+(?:\w+\s+){0,3}(?:exam|test)"
         r"|heartbreak|break[ -]?up|got dumped|everything went wrong|a brutal rejection"
-        r"|missing someone|got ghosted|crying in (?:the shower|my room))\b",
+        r"|missing someone|got ghosted|crying in (?:the shower|my room)"
+        r"|homesick|unrequited love|friendship breakup|staring at the ceiling)\b",
         "After dark", {"valence": 0.18, "energy": 0.34},
     ),
     (
         r"\b(?:decompress|after a long day|need to breathe|rainy (?:day|afternoon)"
         r"|feeling overwhelmed|running on empty|mentally exhausted"
         r"|train ride|long flight|plane ride|slow mornings?|morning coffee"
-        r"|sunday mornings?|coffee shops?|staring out (?:the|a) window|bedtime)\b",
+        r"|sunday mornings?|coffee shops?|staring out (?:the|a) window|bedtime"
+        r"|burn(?:ed|t) out|need a break|taking a breather|self[ -]care|wind(?:ing)? down)\b",
         "Slow down", {"energy": 0.26},
     ),
     (
         r"\b(?:ace[ds]?\s+(?:\w+\s+){0,3}(?:exam|test)|got the job|good news"
-        r"|on top of the world|celebrat\w*|pick[ -]me[ -]up|cheer me up)\b",
+        r"|on top of the world|celebrat\w*|pick[ -]me[ -]up|cheer me up"
+        r"|passed my exam|finally free|new beginnings|good hair day)\b",
         "Feel good", {"valence": 0.85},
     ),
     (
         r"\b(?:getting ready to go out|pre[ -]?game|getting hyped|hype me up"
-        r"|cleaning (?:my|the) room|doing (?:the )?chores|getting ready for (?:a|the) night out)\b",
+        r"|cleaning (?:my|the) room|doing (?:the )?chores|getting ready for (?:a|the) night out"
+        r"|cardio|lifting weights|dance floor|gym motivation)\b",
         "Get moving", {"energy": 0.81, "danceability": 0.79},
     ),
     (
@@ -59,7 +63,8 @@ CONTEXT_MOODS = (
     ),
     (
         r"\b(?:deadlines?|deep work|lock(?:ing)?[ -]in|exam prep|writing a paper"
-        r"|working on (?:my|a) project|finishing (?:my|an) assignment)\b",
+        r"|working on (?:my|a) project|finishing (?:my|an) assignment"
+        r"|academic comeback|pulling an all[ -]nighter|cramming for|doing homework)\b",
         "Focus", {"instrumentalness": 0.86, "energy": 0.35},
     ),
     (
@@ -294,20 +299,32 @@ def parse_prompt(
             previous_end = match.end()
 
     request = re.split(REQUEST_BOUNDARY, text)
-    detected_mood = next((
-        name for phrase in reversed(request) for name, pattern in MOOD_TERMS.items()
-        if positive_match(pattern, phrase)
-    ), None)
+    detected_mood = None
     adjustments = {}
     context_matched = False
-    if detected_mood is None:
-        for pattern, context_mood, targets in CONTEXT_MOODS:
-            if positive_match(pattern, text):
-                context_matched = True
-                if mood == "Any" or mood == context_mood:
-                    detected_mood = context_mood
-                    adjustments.update(targets)
-                break
+    for phrase in reversed(request):
+        contexts = [
+            (pattern, context_mood, targets)
+            for pattern, context_mood, targets in CONTEXT_MOODS
+            if positive_match(pattern, phrase)
+        ]
+        # Words inside a situation can carry a different meaning, e.g.
+        # "running on empty" or "slow dancing".
+        explicit = phrase
+        for pattern, _, _ in contexts:
+            explicit = re.sub(pattern, " ", explicit)
+        detected_mood = next((
+            name for name, pattern in MOOD_TERMS.items() if positive_match(pattern, explicit)
+        ), None)
+        if detected_mood:
+            break
+        if contexts:
+            context_matched = True
+            _, context_mood, targets = contexts[0]
+            if mood == "Any" or mood == context_mood:
+                detected_mood = context_mood
+                adjustments.update(targets)
+            break
     inferred_sentiment = False
     if mood == "Any" and detected_mood is None:
         sentiment_text = re.sub(

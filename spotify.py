@@ -113,7 +113,7 @@ def spotify_request(method: str, url: str, **options) -> dict:
     try:
         response = requests.request(method, url, timeout=10, allow_redirects=False, **options)
         if response.status_code == 403:
-            raise SpotifyError("Spotify denied access. In Development Mode, this account must be on the app’s allowlist.")
+            raise SpotifyError("Spotify denied access. If the app uses the Personal tier, ask the owner to allowlist your account.")
         if response.status_code == 429:
             raise SpotifyError("Spotify’s request limit was reached. Please try again later.")
         if response.status_code == 401:
