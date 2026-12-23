@@ -1,11 +1,14 @@
 """Spotify authorization and private playlist operations."""
 
-from dataclasses import dataclass
+from base64 import urlsafe_b64encode
+from dataclasses import dataclass, field
+from hashlib import sha256
+from ipaddress import ip_address
 import re
 from secrets import token_urlsafe
 from threading import Lock
 from time import monotonic
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 
 import requests
 
@@ -22,24 +25,40 @@ class SpotifyError(RuntimeError):
 @dataclass(frozen=True)
 class SpotifyConfig:
     client_id: str
-    client_secret: str
     redirect_uri: str
 
     @classmethod
     def from_settings(cls, settings):
-        values = tuple(
-            str(settings.get(name) or "").strip()
-            for name in ("SPOTIPY_CLIENT_ID", "SPOTIPY_CLIENT_SECRET", "SPOTIPY_REDIRECT_URI")
-        )
-        return cls(*values) if all(values) else None
+        client_id = str(settings.get("SPOTIPY_CLIENT_ID") or "").strip()
+        redirect_uri = str(settings.get("SPOTIPY_REDIRECT_URI") or "").strip()
+        if not client_id or not redirect_uri:
+            return None
+        if not re.fullmatch(r"[\x21-\x7e]+", redirect_uri) or "\\" in redirect_uri:
+            raise SpotifyError("The Spotify redirect URI is invalid.")
+        try:
+            url = urlsplit(redirect_uri)
+            host = url.hostname
+            port = url.port
+            loopback = host is not None and ip_address(host).is_loopback if url.scheme == "http" else False
+        except ValueError as exc:
+            raise SpotifyError("The Spotify redirect URI is invalid.") from exc
+        if (
+            not host or url.username is not None or url.password is not None or "#" in redirect_uri
+            or port == 0 or not (url.scheme == "https" or loopback)
+        ):
+            raise SpotifyError("The Spotify redirect URI must use HTTPS or an explicit loopback IP.")
+        return cls(client_id, redirect_uri)
 
-    def authorize_url(self, state: str) -> str:
+    def authorize_url(self, state: str, verifier: str) -> str:
+        challenge = urlsafe_b64encode(sha256(verifier.encode("ascii")).digest()).rstrip(b"=").decode("ascii")
         return f"{ACCOUNTS}/authorize?" + urlencode({
             "client_id": self.client_id,
             "response_type": "code",
             "redirect_uri": self.redirect_uri,
             "scope": SCOPE,
             "state": state,
+            "code_challenge_method": "S256",
+            "code_challenge": challenge,
             "show_dialog": "true",
         })
 
@@ -64,6 +83,10 @@ class LoginAttempts:
             return state
 
     def complete(self, state: str, code: str, denied: bool) -> bool:
+        if not re.fullmatch(r"[A-Za-z0-9_-]{43}", state):
+            return False
+        if not denied and not re.fullmatch(r"[\x21-\x7e]{1,4096}", code):
+            return False
         with self._lock:
             entry = self._attempts.get(state)
             if not entry or entry[0] <= monotonic() or entry[1] is not None:
@@ -90,44 +113,58 @@ def spotify_request(method: str, url: str, **options) -> dict:
     try:
         response = requests.request(method, url, timeout=10, allow_redirects=False, **options)
         if response.status_code == 403:
-            raise SpotifyError("Spotify denied access. In Development Mode, this account must be on the app’s allowlist.")
+            raise SpotifyError("Spotify denied access. If the app uses the Personal tier, ask the owner to allowlist your account.")
         if response.status_code == 429:
             raise SpotifyError("Spotify’s request limit was reached. Please try again later.")
         if response.status_code == 401:
             raise SpotifyError("Spotify rejected the session or app credentials. Reconnect and try again.")
         if not 200 <= response.status_code < 300:
             raise SpotifyError("Spotify couldn’t complete that request. Please try again.")
-        return response.json()
+        data = response.json()
+        if not isinstance(data, dict):
+            raise ValueError("Expected a JSON object")
+        return data
     except (requests.RequestException, ValueError) as exc:
         raise SpotifyError("Spotify couldn’t be reached or returned an unexpected response.") from exc
 
 
 @dataclass(frozen=True)
 class SpotifySession:
-    access_token: str
-    refresh_token: str
+    access_token: str = field(repr=False)
+    refresh_token: str = field(repr=False)
     expires_at: float
 
     @classmethod
-    def exchange(cls, config: SpotifyConfig, **fields):
+    def exchange(cls, config: SpotifyConfig, *, code: str, verifier: str):
+        return cls._request_token(
+            config, grant_type="authorization_code", code=code,
+            redirect_uri=config.redirect_uri, code_verifier=verifier,
+        )
+
+    @classmethod
+    def _request_token(cls, config: SpotifyConfig, **fields):
         data = spotify_request(
             "POST", f"{ACCOUNTS}/api/token",
-            auth=(config.client_id, config.client_secret), data=fields,
+            data={"client_id": config.client_id, **fields},
         )
         try:
             access_token = data["access_token"]
             refresh_token = data.get("refresh_token") or fields.get("refresh_token")
-            expires_at = monotonic() + int(data["expires_in"])
-            if not access_token or not refresh_token:
-                raise ValueError("Missing token")
+            expires_in = int(data["expires_in"])
+            if (
+                expires_in <= 0
+                or not isinstance(access_token, str) or not re.fullmatch(r"[A-Za-z0-9._~+/\-]+=*", access_token)
+                or not isinstance(refresh_token, str) or not re.fullmatch(r"[\x21-\x7e]+", refresh_token)
+            ):
+                raise ValueError("Invalid token response")
         except (KeyError, TypeError, ValueError) as exc:
             raise SpotifyError("Spotify returned an incomplete sign-in response.") from exc
-        return cls(access_token, refresh_token, expires_at)
+        return cls(access_token, refresh_token, monotonic() + expires_in)
 
     def refreshed(self, config: SpotifyConfig):
         if self.expires_at > monotonic() + 30:
             return self
-        return self.exchange(
+        return self._request_token(
             config, grant_type="refresh_token", refresh_token=self.refresh_token
         )
 

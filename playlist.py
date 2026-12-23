@@ -12,10 +12,25 @@ from artist_model import COLLABORATIVE_WEIGHT, artist_affinity, artist_key
 
 CATALOG_PATH = Path(__file__).with_name("SpotifyFeatures.csv")
 DATA_DIR = CATALOG_PATH.parent / "data"
+RELEASE_CATALOG = DATA_DIR / "release-catalog.csv"
 GENRE_CATALOG = DATA_DIR / "spotify-genre-tracks.csv"
 MILLION_CATALOG = DATA_DIR / "spotify-million.zip"
 EXPANDED_CATALOG = DATA_DIR / "spotify-expanded.parquet"
 UNTAGGED = "Untagged"
+WORSHIP_GENRES = frozenset({
+    "Gospel", "Worship", "Christian", "Christian Pop", "Christian Rock", "Hymns",
+    "Praise And Worship", "Religious",
+})
+WORSHIP_ARTIST_PATTERN = (
+    r"(?i)\b(?:hillsong|elevation worship|bethel music|maverick city music|jesus culture"
+    r"|gaither vocal band|kirk franklin|tasha cobbs leonard|cece winans|church choir"
+    r"|worship (?:collective|team|choir)|gospel choir)\b"
+)
+WORSHIP_TITLE_PATTERN = (
+    r"(?i)^(?:amazing grace|how great thou art|how great is our god|blessed assurance"
+    r"|holy holy holy|great is thy faithfulness|what a friend we have in jesus"
+    r"|worthy is the lamb|the old rugged cross)(?:\s*[(-].*|\s*)$"
+)
 FEATURES = ("energy", "valence", "danceability", "acousticness", "instrumentalness")
 MOODS = {
     "Any": (0.5, 0.5, 0.5, 0.5, 0.5),
@@ -90,6 +105,7 @@ ARTIST_GENRES = {
     "Lo-Fi": ("Jinsang", "idealism", "potsu", "Kupla", "Nujabes", "J Dilla", "Tomppabeats", "eevee", "Wun Two", "J'san", "Chillhop Music", "Sleepy Fish"),
 }
 GENRE_LABELS = {
+    **{genre.casefold(): genre for group in GENRE_PICKS.values() for genre in group},
     "k-pop": "K-Pop", "j-pop": "J-Pop", "hip-hop": "Hip-Hop", "r-n-b": "R&B",
     "r&b": "R&B", "edm": "Electronic", "world-music": "World", "pop-film": "Filmi",
     "alt-rock": "Alternative Rock", "children": "Children's Music",
@@ -101,7 +117,8 @@ TEXT_DTYPE = "string[pyarrow]"
 
 
 def catalog_files() -> tuple[Path, ...]:
-    return (CATALOG_PATH, *(path for path in (GENRE_CATALOG, MILLION_CATALOG, EXPANDED_CATALOG) if path.is_file()))
+    optional = (RELEASE_CATALOG, GENRE_CATALOG, MILLION_CATALOG, EXPANDED_CATALOG)
+    return (CATALOG_PATH, *(path for path in optional if path.is_file()))
 
 
 def _read_source(path: Path) -> pd.DataFrame:
@@ -183,6 +200,9 @@ def load_catalog(path: Path | None = None, *, sources: tuple[Path, ...] | None =
         regional_candidates[regional_candidates["catalog_artist_key"].isin(keys)].assign(genre=genre)
         for genre, keys in artist_keys_by_genre.items()
     )
+    worship_credits = catalog["artist_name"].str.contains(WORSHIP_ARTIST_PATTERN)
+    worship_titles = catalog["track_name"].str.contains(WORSHIP_TITLE_PATTERN)
+    regional.append(catalog.loc[worship_credits | worship_titles].assign(genre="Worship"))
     for subset in regional:
         subset["genre"] = subset["genre"].astype(TEXT_DTYPE)
     extra = pd.concat(regional, ignore_index=True).drop_duplicates(
@@ -195,6 +215,10 @@ def load_catalog(path: Path | None = None, *, sources: tuple[Path, ...] | None =
     regional_ids = catalog.loc[catalog["genre"].isin(REGIONAL_GENRES), "track_id"].unique()
     catalog["regional_track"] = pc.is_in(
         pa.array(catalog["track_id"]), value_set=pa.array(regional_ids),
+    ).to_numpy(zero_copy_only=False)
+    worship_ids = catalog.loc[catalog["genre"].isin(WORSHIP_GENRES), "track_id"].unique()
+    catalog["worship_track"] = pc.is_in(
+        pa.array(catalog["track_id"]), value_set=pa.array(worship_ids),
     ).to_numpy(zero_copy_only=False)
     return catalog
 
@@ -221,6 +245,15 @@ def recommend(
         catalog = catalog.assign(catalog_artist_key=catalog["artist_name"].map(artist_key))
     pool = catalog[catalog["genre"].isin(genres)] if genres else catalog
     seed_keys = {artist_key(artist) for artist in similar_artists}
+    if not only_artists and not WORSHIP_GENRES.intersection(genres):
+        if "worship_track" in catalog:
+            worship = catalog["worship_track"]
+        else:
+            tagged = catalog.loc[catalog["genre"].isin(WORSHIP_GENRES), "track_id"]
+            worship = catalog["track_id"].isin(tagged)
+        worship_seed = seed_keys and worship[catalog["catalog_artist_key"].isin(seed_keys)].mean() >= 0.5
+        if not worship_seed:
+            pool = pool.loc[~worship.reindex(pool.index)]
     if separate_regional and not only_artists:
         opted_in = REGIONAL_GENRES.intersection(genres)
         if seed_keys:
@@ -277,9 +310,11 @@ def recommend(
             co_listening = pool["catalog_artist_key"].map(affinity).fillna(0).to_numpy()
             score = (1 - COLLABORATIVE_WEIGHT) * content + COLLABORATIVE_WEIGHT * co_listening
     familiarity = (50 - discovery) / 50
-    if mood == "Any" and not weight_total and discovery == 50:
+    if not genres and not similar_artists and not only_artists and discovery == 50:
         familiarity = 0.25
     scores = score + 0.17 * familiarity * pool["popularity"].to_numpy() / 100
+    if not genres and not similar_artists and not only_artists:
+        scores -= 0.035 * pool["genre"].eq(UNTAGGED).to_numpy()
     order = np.argsort(-scores, kind="stable")
     ranked_ids = pool["track_id"].iloc[order]
     order = order[~ranked_ids.duplicated().to_numpy()]

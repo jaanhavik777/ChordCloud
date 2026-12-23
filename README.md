@@ -8,15 +8,26 @@ Choose **Review prompt** to check and change the inferred settings before
 generating, or **Build playlist** to generate immediately.
 Leave **Mood** on **Any** to infer a mood from supported situations, such as
 “how the world feels after your worst exam,” “morning coffee,”
-“main character energy,” or “10 indie tracks for golden hour.” If the prompt gives no mood cue,
-the mix can use genre, artist, and discovery preferences without a mood target.
+“main character energy,” or “10 indie tracks for golden hour.” When those rules
+find no cue, ChordCloud uses [VADER](https://github.com/cjhutto/vaderSentiment)
+locally to estimate sentiment in English. Neutral prompts such as “surprise me”
+can build without a mood target. Worship and gospel tracks stay out of general
+mixes when identified by catalog tags, credited artists, or known hymn titles.
+An explicit genre or artist request can include them.
 After building, choose a track under **Edit this mix** to keep it, replace it
 in place, or remove it. Spotify and CSV export use the edited track order.
+Choose **Try another mix** to refresh the other tracks with the same settings.
+Tracks you kept and one track per fulfilled artist inclusion stay in place.
+Use **Undo last edit** to restore the preceding mix after refreshing, replacing,
+or removing tracks, including when you remove the last track.
 Use **Quick picks** to browse styles such as Global & Regional, Electronic &
 Dance, or Lo-fi & Chill Beats. A genre in your prompt or the genre filter takes
 precedence over the quick pick.
 Broad requests such as `party` leave out tracks tagged with regional styles.
 Request a regional genre or artist explicitly to include it.
+If a requested genre is missing from the current catalog, the review asks you
+whether to build with the available genres or change the filters. Small genres
+can still return fewer tracks than requested.
 
 ## Run locally
 
@@ -40,21 +51,19 @@ Secrets panel.
 
 ```toml
 SPOTIPY_CLIENT_ID = "your-client-id"
-SPOTIPY_CLIENT_SECRET = "your-client-secret"
 SPOTIPY_REDIRECT_URI = "http://127.0.0.1:8501/"
 ```
 
 Open the builder, create a mix, select **Connect Spotify**, and open the
 authorization tab. After approving, return to the original tab and select
 **Finish connecting**, then **Save playlist to Spotify**. Disconnecting clears the
-connection from the current ChordCloud session. The callback and builder use the
+connection from the current ChordCloud session. Spotify sign-in uses Authorization
+Code with S256 PKCE, so it only needs the client ID and redirect URI. The callback and builder use the
 same app process, so deploy as one replica for this in-memory flow.
 
-Spotify Development Mode requires a Premium app owner and limits access to
-allowlisted accounts. New apps can allowlist up to five users. To enable
-arbitrary visitors to connect, deploy with a Spotify app that already has
-Extended Quota Mode. Spotify’s current partner application criteria apply to
-new requests for that access. [Spotify quota modes](https://developer.spotify.com/documentation/web-api/concepts/quota-modes)
+Spotify Personal access requires a Premium app owner and allows the owner and
+up to five additional allowlisted accounts. Business access requires a registered,
+verified business and Spotify approval for the integration. [Spotify access tiers](https://developer.spotify.com/personal/documentation/web-api/concepts/access-tiers)
 
 ## Publish on Streamlit Community Cloud
 
@@ -63,9 +72,12 @@ new requests for that access. [Spotify quota modes](https://developer.spotify.co
    `masthead.html`, `requirements.txt`, and `.streamlit/config.toml`.
 2. In Community Cloud, create an app with that repository, its branch, and
    `app.py` as the entry point. Select Python 3.12 in Advanced settings.
-3. Add the production redirect URL in Spotify and configure the production secrets.
-   Check the builder in a signed-out browser, then connect an eligible Spotify
-   account and save a private playlist.
+3. Open the deployed URL in a signed-out browser and on a phone. Build a mix,
+   review an unavailable genre, keep a track, try another mix, and download the CSV.
+4. If enabling Spotify, register the exact production redirect URL and set the
+   production secrets. From a fresh browser session, connect an eligible account
+   and save a playlist. Open it in Spotify and verify its visibility and track order.
+   The public builder and CSV export work without Spotify credentials.
 
 [Streamlit Community Cloud deployment guide](https://docs.streamlit.io/deploy/streamlit-community-cloud/deploy-your-app/deploy)
 
@@ -117,6 +129,21 @@ known soundtrack tracks and Filmi tracks with matching artist and soundtrack-tit
 The optional downloads are ignored by Git. For hosting, provision the datasets
 alongside the app and review the source terms, particularly the Parquet dataset's
 ODbL and upstream licensing notes.
+
+To prepare a smaller deployment supplement using sources cleared for public
+redistribution, pass those files explicitly. The command reports coverage for
+each advertised genre and selects up to 300 additional tracks per genre, spreading
+them across artists. The running app automatically loads the output when present.
+
+```bash
+python build_release_catalog.py path/to/cleared-catalog.csv
+```
+
+`data/release-catalog.csv` is ignored by Git. Include it in a deployment only
+after confirming rights to the input data and adding any required attribution.
+The bundled catalog has sparse Bollywood and Desi hip-hop coverage and lacks
+phonk. Spotify’s developer policy also restricts using Spotify Content in AI
+models. [Spotify Developer Policy](https://developer.spotify.com/policy)
 
 ## Train and evaluate
 

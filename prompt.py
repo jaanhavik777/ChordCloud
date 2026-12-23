@@ -1,8 +1,11 @@
 """Interpret playlist requests as catalog filters and audio-feature targets."""
 
 from dataclasses import dataclass
+from functools import lru_cache
 import re
 import unicodedata
+
+from vaderSentiment.vaderSentiment import SentimentIntensityAnalyzer
 
 from artist_model import artist_key
 
@@ -19,24 +22,28 @@ CONTEXT_MOODS = (
     (
         r"\b(?:worst\s+(?:exam|day)|(?:failed|bombed|flunked)\s+(?:\w+\s+){0,3}(?:exam|test)"
         r"|heartbreak|break[ -]?up|got dumped|everything went wrong|a brutal rejection"
-        r"|missing someone|got ghosted|crying in (?:the shower|my room))\b",
+        r"|missing someone|got ghosted|crying in (?:the shower|my room)"
+        r"|homesick|unrequited love|friendship breakup|staring at the ceiling)\b",
         "After dark", {"valence": 0.18, "energy": 0.34},
     ),
     (
         r"\b(?:decompress|after a long day|need to breathe|rainy (?:day|afternoon)"
         r"|feeling overwhelmed|running on empty|mentally exhausted"
         r"|train ride|long flight|plane ride|slow mornings?|morning coffee"
-        r"|sunday mornings?|coffee shops?|staring out (?:the|a) window|bedtime)\b",
+        r"|sunday mornings?|coffee shops?|staring out (?:the|a) window|bedtime"
+        r"|burn(?:ed|t) out|need a break|taking a breather|self[ -]care|wind(?:ing)? down)\b",
         "Slow down", {"energy": 0.26},
     ),
     (
         r"\b(?:ace[ds]?\s+(?:\w+\s+){0,3}(?:exam|test)|got the job|good news"
-        r"|on top of the world|celebrat\w*)\b",
+        r"|on top of the world|celebrat\w*|pick[ -]me[ -]up|cheer me up"
+        r"|passed my exam|finally free|new beginnings|good hair day)\b",
         "Feel good", {"valence": 0.85},
     ),
     (
         r"\b(?:getting ready to go out|pre[ -]?game|getting hyped|hype me up"
-        r"|cleaning (?:my|the) room|doing (?:the )?chores|getting ready for (?:a|the) night out)\b",
+        r"|cleaning (?:my|the) room|doing (?:the )?chores|getting ready for (?:a|the) night out"
+        r"|cardio|lifting weights|dance floor|gym motivation)\b",
         "Get moving", {"energy": 0.81, "danceability": 0.79},
     ),
     (
@@ -56,7 +63,8 @@ CONTEXT_MOODS = (
     ),
     (
         r"\b(?:deadlines?|deep work|lock(?:ing)?[ -]in|exam prep|writing a paper"
-        r"|working on (?:my|a) project|finishing (?:my|an) assignment)\b",
+        r"|working on (?:my|a) project|finishing (?:my|an) assignment"
+        r"|academic comeback|pulling an all[ -]nighter|cramming for|doing homework)\b",
         "Focus", {"instrumentalness": 0.86, "energy": 0.35},
     ),
     (
@@ -79,6 +87,7 @@ GENRE_ALIASES = {
     "K-Pop": ("kpop", "k-pop", "k pop", "korean pop"),
     "Hindi Film": ("hindi", "hindi film"),
     "Bollywood": ("bollywood", "bollywood music", "bollywood film"),
+    "Worship": ("worship", "church music", "church songs", "christian music", "christian songs", "hymn"),
     "Lo-Fi": ("lo-fi", "lofi", "lo fi", "chill beats", "study beats"),
     "Alt Pop": ("alt-pop", "alt pop", "alternative pop"),
     "Alt R&B": ("alt-r&b", "alt r&b", "alternative r&b"),
@@ -100,9 +109,34 @@ ARTIST_MARKER = re.compile(
 ARTIST_SEPARATOR = re.compile(r"^\s*(?:(?:,\s*)?(?:and|or|&)\s+|,\s*)", re.IGNORECASE)
 QUOTED_ARTIST = re.compile(r'^\s*(?:"([^"]+)"|“([^”]+)”)')
 NEGATIVE_PREFIX = re.compile(
-    r"\b(?:no|not|without|avoid|skip|exclude|less)\s+"
+    r"\b(?:no|not|without|avoid|skip|exclude|less|anything but|everything but)\s+"
     r"(?:(?:too|very|so|any|much|anything)\s+)*$",
 )
+OPEN_MIX = re.compile(
+    r"^(?:(?:something|anything)(?:\s+random)?|(?:some\s+)?random(?:\s+(?:songs|tracks|music))?"
+    r"|surprise me|whatever)[.?!\s]*$",
+    re.IGNORECASE,
+)
+REQUEST_BOUNDARY = r"\b(?:play|give me|put on|queue up|(?<!anything )(?<!everything )but|instead)\s+"
+
+
+@lru_cache(maxsize=1)
+def sentiment_analyzer() -> SentimentIntensityAnalyzer:
+    return SentimentIntensityAnalyzer()
+
+
+def sentiment_mood(text: str) -> tuple[str | None, dict[str, float]]:
+    """Use sentiment only when the request has a clear emotional signal."""
+    phrase = re.split(REQUEST_BOUNDARY, text, flags=re.IGNORECASE)[-1].strip()
+    if not phrase or OPEN_MIX.fullmatch(phrase) or re.match(r"(?i)^(?:anything|everything) but\b", phrase):
+        return None, {}
+    polarity = sentiment_analyzer().polarity_scores(phrase.replace("’", "'"))["compound"]
+    if abs(polarity) < 0.28:
+        return None, {}
+    valence = round(0.5 + 0.38 * polarity, 2)
+    if polarity > 0:
+        return "Feel good", {"valence": valence}
+    return "After dark", {"valence": valence, "energy": 0.34, "danceability": 0.44}
 
 
 def positive_match(pattern: str, text: str) -> bool:
@@ -225,32 +259,35 @@ class Intent:
     tagged_only: bool = False
     excluded_artists: tuple[str, ...] = ()
     missing_only_artists: tuple[str, ...] = ()
+    unavailable_genres: tuple[str, ...] = ()
 
 
 def parse_prompt(
     prompt: str, mood: str, genres: list[str], length: int, discovery: int,
-    available_genres: list[str], artists: dict[str, str],
+    available_genres: list[str], artists: dict[str, str], *, known_genres: tuple[str, ...] = (),
 ) -> Intent:
     prompt = unicodedata.normalize("NFKC", prompt).translate(
         str.maketrans(dict.fromkeys("‐‑‒–—−", "-")),
     ).strip()
     excluded, included = [], []
     genre_by_alias = {}
-    for genre in available_genres:
+    for genre in dict.fromkeys((*GENRE_ALIASES, *known_genres, *available_genres)):
         if genre in {"Study", "Happy", "Sad", "Sleep", "Romance", "Party", "Chill"}:
             continue
         for alias in GENRE_ALIASES.get(genre, (genre.casefold(), genre.casefold().replace(" ", "-"))):
             genre_by_alias[alias] = genre
     terms = "|".join(map(re.escape, sorted(genre_by_alias, key=len, reverse=True)))
-    text, seeds, only, requested, unknown, excluded_artists, missing_only = parse_artist_clauses(
+    wording, seeds, only, requested, unknown, excluded_artists, missing_only = parse_artist_clauses(
         prompt, artists, terms,
     )
-    text = text.casefold()
+    text = wording.casefold()
+    sentiment_text = wording
     if terms:
         pattern = (
-            rf"(?<!\w)(?:(no|without|exclude|avoid|skip|not|don['’]t include|do not include)"
+            rf"(?<!\w)(?:(no|without|exclude|avoid|skip|not|don['’]t include|do not include|anything but|everything but)"
             rf"\s+(?:any\s+)?)?({terms})s?(?!\w)"
         )
+        sentiment_text = re.sub(pattern, " ", wording, flags=re.IGNORECASE)
         previous_end = 0
         excluding = False
         for match in re.finditer(pattern, text):
@@ -261,21 +298,42 @@ def parse_prompt(
             (excluded if excluding else included).append(genre)
             previous_end = match.end()
 
-    request = re.split(r"\b(?:play|give me|put on|queue up|but|instead)\s+", text)
-    detected_mood = next((
-        name for phrase in reversed(request) for name, pattern in MOOD_TERMS.items()
-        if positive_match(pattern, phrase)
-    ), None)
+    request = re.split(REQUEST_BOUNDARY, text)
+    detected_mood = None
     adjustments = {}
     context_matched = False
-    if detected_mood is None:
-        for pattern, context_mood, targets in CONTEXT_MOODS:
-            if positive_match(pattern, text):
-                context_matched = True
-                if mood == "Any" or mood == context_mood:
-                    detected_mood = context_mood
-                    adjustments.update(targets)
-                break
+    for phrase in reversed(request):
+        contexts = [
+            (pattern, context_mood, targets)
+            for pattern, context_mood, targets in CONTEXT_MOODS
+            if positive_match(pattern, phrase)
+        ]
+        # Words inside a situation can carry a different meaning, e.g.
+        # "running on empty" or "slow dancing".
+        explicit = phrase
+        for pattern, _, _ in contexts:
+            explicit = re.sub(pattern, " ", explicit)
+        detected_mood = next((
+            name for name, pattern in MOOD_TERMS.items() if positive_match(pattern, explicit)
+        ), None)
+        if detected_mood:
+            break
+        if contexts:
+            context_matched = True
+            _, context_mood, targets = contexts[0]
+            if mood == "Any" or mood == context_mood:
+                detected_mood = context_mood
+                adjustments.update(targets)
+            break
+    inferred_sentiment = False
+    if mood == "Any" and detected_mood is None:
+        sentiment_text = re.sub(
+            r"\b(?:no|without)\s+(?:any\s+)?(?:lyrics|vocals)\b", " ", sentiment_text,
+            flags=re.IGNORECASE,
+        )
+        detected_mood, targets = sentiment_mood(sentiment_text)
+        inferred_sentiment = detected_mood is not None
+        adjustments.update(targets)
     if re.search(r"\b(instrumentals?|no lyrics|without vocals|no vocals|wordless)\b", text):
         adjustments["instrumentalness"] = 0.95
     if positive_match(r"unplugged|acoustic", text):
@@ -293,17 +351,24 @@ def parse_prompt(
     count = re.search(r"\b(\d{1,3})[ -]+(?:[a-z][\w&-]*\s+){0,5}(?:tracks?|songs?|hits)\b", text)
     if count:
         length = max(5, min(30, int(count[1])))
+    open_mix = bool(OPEN_MIX.fullmatch(request[-1].strip()))
     recognized = bool(
         not prompt or detected_mood or context_matched or included or excluded or seeds
         or only or requested or excluded_artists or missing_only or adjustments or deep or familiar or count
+        or open_mix
     )
+    available = set(available_genres)
+    requested_genres = tuple(dict.fromkeys(included or genres))
     return Intent(
-        detected_mood or mood, tuple(dict.fromkeys(included or genres)), tuple(dict.fromkeys(excluded)),
+        detected_mood or mood, tuple(genre for genre in requested_genres if genre in available),
+        tuple(genre for genre in dict.fromkeys(excluded) if genre in available),
         tuple(dict.fromkeys(seeds)), tuple(dict.fromkeys(only)),
         tuple(dict.fromkeys(unknown)), adjustments, discovery, length,
         recognized,
         tuple(dict.fromkeys(requested)),
-        (not prompt or not recognized) and not genres,
+        (not prompt or not recognized or open_mix or inferred_sentiment or (not detected_mood and not adjustments))
+        and not (genres or included or only or seeds or requested),
         tuple(dict.fromkeys(excluded_artists)),
         tuple(dict.fromkeys(missing_only)),
+        tuple(genre for genre in requested_genres if genre not in available),
     )

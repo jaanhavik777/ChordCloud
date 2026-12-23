@@ -4,3 +4,4 @@ requests>=2.32,<3
 numpy>=1.26,<3
 python-dotenv>=1,<2
 pyarrow>=14,<27
+vaderSentiment==3.3.2
